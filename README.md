@@ -7,6 +7,32 @@ Host 把 Server 作为子进程拉起，Server 再拉起 Worker 调用 EPLAN 离
 
 宏驱动画图：放符号/插宏 → 填设备标识与部件 → 生成连接 → 编号 → 检查 → 导出。
 
+## 一键安装（Windows）
+
+前提：已安装 **EPLAN Electric P8 2022.0.3** 且授权含 **EPLAN API Extension**。
+在 PowerShell 执行一条命令（脚本开源，可先打开链接查看再执行）：
+
+```powershell
+irm https://raw.githubusercontent.com/yindongping66-code/eplan-mcp/main/install.ps1 | iex
+```
+
+脚本会：下载预编译包（Server 自包含发布，免装 .NET；不含任何 EPLAN 程序集，
+运行时调用你本机的 EPLAN）→ 安装到 `%LOCALAPPDATA%\eplan-mcp` → 检测 EPLAN →
+生成 MCP 配置并尽量自动注册到 Claude Code（`claude mcp add`）/ Codex
+（`~/.codex/config.toml`），否则打印可粘贴的 `mcpServers` JSON。
+若预编译包不可用，脚本自动改为下载源码在本机构建（需 .NET SDK，
+缺失时尝试 winget 安装；Worker 引用本机 EPLAN 程序集构建）。
+不需要管理员权限，可重复运行（幂等升级）。
+
+装好后重启本地 agent，让它调用 `eplan_capabilities` 验证（应返回 `mode=real`）。
+工程默认只能建/改在 `C:\EPLAN_Projects`（白名单，可改配置 `EPLAN_MCP_ALLOWED_ROOTS`）。
+
+卸载：删除 `%LOCALAPPDATA%\eplan-mcp` 目录，并从 agent 配置删除 `eplan` 一节
+（Claude Code：`claude mcp remove eplan -s user`；Codex：删 config.toml 中
+`[mcp_servers.eplan]` 段）。
+
+手动构建/配置见下「本地使用」。
+
 > v0.1 是基础版：离线 Worker 优先，不做 GUI/Add-in 实时控制。已在真实 EPLAN Electric P8
 > 2022.0.3 上验证：建工程/建页/搜插宏/放符号/设设备标识/生成连接/导出 PDF 均跑通，
 > 并已用 GB 国标模板逐元件画出电机直接启动回路。已知 gap 见下。
