@@ -1,0 +1,52 @@
+server: /home/hatch/workspace/projects/eplan-mcp/src/EplanMcp.Server/bin/Release/net10.0/EplanMcp.Server
+mock:   /home/hatch/workspace/projects/eplan-mcp/mock/EplanMcp.MockWorker/bin/Release/net10.0/EplanMcp.MockWorker
+tmp root (allowed root): /tmp/eplan-mcp-smoke-_qhjud9y
+initialize serverInfo: {"name": "eplan-mcp", "title": "EPLAN MCP", "version": "0.1.0", "description": "EPLAN Electric P8 2022 MCP 网关（v0.1.0）：工程/页/宏/占位符/符号功能/端子/PLC盒/电缆/连接生成/重编号/检查/报表/PDF与BOM导出/白名单Action。路径白名单、只读模式、写前自动备份、删除硬拒绝；mock 全程标注，绝不静默回退。"}
+[PASS] initialize 返回 eplan-mcp
+tools/list count: 23
+tools: eplan_capabilities, eplan_project_create, eplan_project_open_info, eplan_project_list_pages, eplan_page_create, eplan_macro_search, eplan_macro_insert_window, eplan_macro_insert_page, eplan_placeholder_set, eplan_symbol_search, eplan_function_place, eplan_function_set_properties, eplan_part_assign, eplan_terminal_create, eplan_plc_box_create, eplan_cable_create, eplan_connection_generate, eplan_renumber, eplan_check_run, eplan_report_update, eplan_export_pdf, eplan_export_bom, eplan_action_execute
+[PASS] tools/list 数量 = 23（任务清单实际 23 个）
+[PASS] tools/list 含 eplan_capabilities 与 eplan_action_execute
+capabilities envelope ok=True mode=mock mock=True risk=R0 backupPath=None
+capabilities worker eplanVersion=2022.0.3 (mock) generation=1 running=True
+capabilities policy allowedRoots=['/tmp/eplan-mcp-smoke-_qhjud9y'] deletePolicy=hard-denied
+[PASS] capabilities ok 且 mock 标注
+[PASS] capabilities 含假 EPLAN 版本且标注 mock
+project_create ok=True backupPath=None result={"mock": true, "name": "SmokeProject", "projectPath": "/tmp/eplan-mcp-smoke-_qhjud9y/SmokeProject.elk", "project_path": "/tmp/eplan-mcp-smoke-_qhjud9y/SmokeProject.elk", "directory": "/tmp/eplan-mcp-smoke-_qhjud9y", "templatePath": null, "filesystemCreated": true, "pageCount": 1, "eplanVersion": "2022.0.3 (mock)"}
+[PASS] project_create ok 且不备份（新建）
+[PASS] 工程目录真实创建 -- /tmp/eplan-mcp-smoke-_qhjud9y/SmokeProject.elk
+page_create ok=True backupPath=/tmp/eplan-mcp-smoke-_qhjud9y/SmokeProject.elk.backup-20261222023329
+[PASS] page_create ok
+[PASS] 写前备份目录真实存在且含工程文件 -- /tmp/eplan-mcp-smoke-_qhjud9y/SmokeProject.elk.backup-20261222023329
+list_pages total=2 pages=['1', '2'] backupPath=None
+[PASS] list_pages 能看到 page_create 建的页（状态自洽）
+[PASS] 只读工具不备份
+[PASS] function_place ok 且有备份
+[PASS] part_assign ok
+check_run ok=True errorCount=0 backupPath=None
+[PASS] check_run R0 ok 且不备份
+[PASS] export_bom ok 且文件落盘含 -K1
+action_execute deleteproject ok=False error={"code": "POLICY_DENIED", "message": "删除类操作一律硬拒绝（命中：deleteproject）。本版 EPLAN MCP 不提供删除能力，请走人工 EPLAN 流程。", "retryable": false, "outcomeUnknown": false, "details": {"operation": "deleteproject", "deletePolicy": "hard-denied"}}
+[PASS] 删除类 Action 硬拒绝 POLICY_DENIED
+[PASS] 白名单 Action export 放行且有备份
+open_info C:\Windows\evil ok=False error.code=POLICY_DENIED
+[PASS] 白名单外 Windows 路径 POLICY_DENIED
+[win] C:\Windows\evil -> ok=False code=POLICY_DENIED
+[PASS] [win] C:\Windows\evil POLICY_DENIED
+[win] C:\EPLAN_Projects\..\Windows\evil -> ok=False code=POLICY_DENIED
+[PASS] [win] .. 穿越规范化后 POLICY_DENIED
+[win] C:\EPLAN_Projects\Demo.elk -> ok=False code=NOT_FOUND
+[PASS] [win] 白名单内路径放行到 Worker（mock NOT_FOUND，非 POLICY_DENIED）
+[win] c:\eplan_projects\demo.elk -> ok=False code=NOT_FOUND
+[PASS] [win] Windows 路径大小写不敏感放行
+[win] relative\path.elk -> ok=False code=VALIDATION_ERROR
+[PASS] [win] 相对路径 VALIDATION_ERROR
+[win] project_create D:\Elsewhere -> ok=False code=POLICY_DENIED
+[PASS] [win] 白名单外新建目录 POLICY_DENIED
+audit log lines: 17
+audit sample: {"ts":"2026-12-22T02:33:29.2827067\u002B00:00","kind":"tool","operationId":"op_aa6eef1242b241819ac823ccc649b154","tool":"eplan_capabilities","risk":"R0","ok":true,"errorCode":null,"mode":"mock","mock":true,"workerGeneration":1,"durationMs":652}
+[PASS] 审计日志有记录（每次工具调用一行）
+[PASS] 审计日志不含参数内容（工程名 SmokeProject）
+[PASS] 审计行含 operationId/tool/risk/ok/durationMs
+
+SMOKE PASSED: 全部断言通过

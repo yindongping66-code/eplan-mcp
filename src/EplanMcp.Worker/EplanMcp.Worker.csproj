@@ -1,0 +1,70 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    EPLAN MCP v0.1 真实 Worker：net48 x64，引用 EPLAN 2022.0.3 离线 API。
+    EPLAN 程序集只引用不复制（Private=false），运行时由 AssemblyResolve
+    从 Platform Bin / 变体 Bin 加载（见 Program.cs）。
+    EplanBinDir 默认指向 Platform 2022.0.3 Bin，可用环境变量
+    EPLAN_BIN_DIR 覆盖（MSBuild 会把同名环境变量读成属性）。
+    在没有 EPLAN 的机器（如 VM）上构建会因缺引用失败，属预期；
+    PC 上可用 scripts/build-worker-pc.ps1 直接 csc 编译（不依赖 VS/MSBuild）。
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <LangVersion>7.3</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>EplanMcp.Worker</AssemblyName>
+    <RootNamespace>EplanMcp.Worker</RootNamespace>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <GenerateBindingRedirectsOutputType>true</GenerateBindingRedirectsOutputType>
+    <EplanBinDir Condition="'$(EPLAN_BIN_DIR)' != ''">$(EPLAN_BIN_DIR)</EplanBinDir>
+    <EplanBinDir Condition="'$(EplanBinDir)' == ''">C:\Program Files\EPLAN\Platform\2022.0.3\Bin</EplanBinDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="Eplan.EplApi.Systemu">
+      <HintPath>$(EplanBinDir)\Eplan.EplApi.Systemu.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Eplan.EplApi.AFu">
+      <HintPath>$(EplanBinDir)\Eplan.EplApi.AFu.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Eplan.EplApi.Baseu">
+      <HintPath>$(EplanBinDir)\Eplan.EplApi.Baseu.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Eplan.EplApi.DataModelu">
+      <HintPath>$(EplanBinDir)\Eplan.EplApi.DataModelu.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Eplan.EplApi.HEServicesu">
+      <HintPath>$(EplanBinDir)\Eplan.EplApi.HEServicesu.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Eplan.EplApi.EServicesu">
+      <HintPath>$(EplanBinDir)\Eplan.EplApi.EServicesu.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Eplan.EplApi.MasterDatau">
+      <HintPath>$(EplanBinDir)\Eplan.EplApi.MasterDatau.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Eplan.EplApi.Starteru">
+      <HintPath>$(EplanBinDir)\Eplan.EplApi.Starteru.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>
