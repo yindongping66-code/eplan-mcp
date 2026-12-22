@@ -75,11 +75,11 @@ public sealed class WorkerClient : IAsyncDisposable
 
     private sealed record CoreResult(JsonNode? Result, List<string> Warnings, string? BackupPath);
 
-    public WorkerClient(bool remoteMode = false)
+    public WorkerClient()
     {
         // 构造不启动 Worker、不抛业务错：发现/握手失败以结构化信封呈现，Server 保持可用。
         // 策略配置本身非法（例如允许根不是绝对路径）会在此抛错让启动失败，避免带病运行。
-        Policy = ServerPolicy.FromEnvironment(remoteMode);
+        Policy = ServerPolicy.FromEnvironment();
         _audit = new AuditLog(Policy.AuditLogPath);
     }
 

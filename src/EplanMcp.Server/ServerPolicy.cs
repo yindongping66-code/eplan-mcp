@@ -34,9 +34,6 @@ public sealed class ServerPolicy
     public int MaxQueue { get; private init; }
     public string AuditLogPath { get; private init; } = Path.Combine("logs", "audit.log");
     public int MaxInputKb { get; private init; }
-    /// <summary>传输方式：stdio（默认）或 http（远程模式，见 HttpTransport）。</summary>
-    public string Transport { get; private init; } = "stdio";
-    public bool RemoteMode { get; private init; }
 
     public long MaxInputBytes => (long)MaxInputKb * 1024;
     /// <summary>单条 Worker 请求行上限：文本输入上限 + 元数据余量。</summary>
@@ -47,7 +44,7 @@ public sealed class ServerPolicy
     public const string DefaultAllowedRoot = @"C:\EPLAN_Projects";
     public const string DefaultMacroDir = @"C:\Users\Public\EPLAN\Data\宏";
 
-    public static ServerPolicy FromEnvironment(bool remoteMode = false)
+    public static ServerPolicy FromEnvironment()
     {
         var audit = Environment.GetEnvironmentVariable("EPLAN_MCP_AUDIT_LOG")?.Trim();
         var worker = Environment.GetEnvironmentVariable("EPLAN_MCP_WORKER")?.Trim();
@@ -61,9 +58,7 @@ public sealed class ServerPolicy
             TimeoutSec = EnvInt("EPLAN_MCP_TIMEOUT_SEC", 600, 1, 86_400),
             MaxQueue = EnvInt("EPLAN_MCP_MAX_QUEUE", 8, 0, 1024),
             AuditLogPath = string.IsNullOrEmpty(audit) ? Path.Combine("logs", "audit.log") : audit,
-            MaxInputKb = EnvInt("EPLAN_MCP_MAX_INPUT_KB", 1024, 1, 65_536),
-            Transport = remoteMode ? "http" : "stdio",
-            RemoteMode = remoteMode
+            MaxInputKb = EnvInt("EPLAN_MCP_MAX_INPUT_KB", 1024, 1, 65_536)
         };
     }
 
@@ -128,8 +123,7 @@ public sealed class ServerPolicy
         ["timeoutSec"] = TimeoutSec,
         ["maxQueue"] = MaxQueue,
         ["maxInputKb"] = MaxInputKb,
-        ["transport"] = Transport,
-        ["remoteMode"] = RemoteMode,
+        ["transport"] = "stdio",
         ["deletePolicy"] = "hard-denied",
         ["backupPolicy"] = "write tools with project_path copy the project directory to <project>.backup-<yyyyMMddHHmmss> before forwarding; backup failure aborts",
         ["allowedActionPrefixes"] = JsonRead.Strings(EplanContract.AllowedActionPrefixes)
