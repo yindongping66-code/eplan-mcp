@@ -188,7 +188,7 @@ internal sealed class MockWorker
         ["mode"] = "mock",
         ["mock"] = true,
         ["product"] = "eplan-mcp",
-        ["version"] = "0.5.0",
+        ["version"] = "0.5.1",
         ["eplanVersion"] = "2022.0.3 (mock)",
         ["tools"] = Strings(Methods),
         ["policy"] = new JsonObject
@@ -204,7 +204,7 @@ internal sealed class MockWorker
         ["mock"] = true,
         ["mode"] = "mock",
         ["product"] = "eplan-mcp",
-        ["version"] = "0.5.0",
+        ["version"] = "0.5.1",
         ["protocolVersion"] = 1,
         ["eplanVersion"] = "2022.0.3 (mock)",
         ["tools"] = Strings(Methods),

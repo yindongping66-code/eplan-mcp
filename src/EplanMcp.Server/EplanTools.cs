@@ -339,6 +339,7 @@ public sealed class EplanTools
         [Description("部件编号，例如 Siemens.3RT2026-1BB40")] string part_number,
         [Description("可选：部件变量名")] string? variant = null,
         [Description("数量，默认 1")] int count = 1,
+        [Description("可选：部件所在库路径（白名单内沙盒库），绑定时临时切换选中库")] string? database_path = null,
         CancellationToken ct = default)
         => RunAsync("eplan_part_assign", "part_assign", "R1", false, () =>
         {
@@ -352,6 +353,7 @@ public sealed class EplanTools
                 throw EplanErrorException.Validation($"count 必须在 1..10000 之间：{count}",
                     new JsonObject { ["field"] = "count", ["value"] = count });
             p["count"] = count;
+            if (Validate.OptionalText(database_path, "database_path", 1024) is { } d) p["database_path"] = d;
             return p;
         }, ct);
 
@@ -373,7 +375,7 @@ public sealed class EplanTools
         }, ct);
 
     [McpServerTool(Name = "eplan_part_create", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = true),
-     Description("【R1 写部件库】批量建/更新部件（用户 CSV/表格转 JSON）：parts_json=[{part_number,variant?,description?,manufacturer?,type_number?,order_number?}]。写当前选中库须 confirm_selected_db=true，或传 database_path 写白名单内库。型号由用户提供，不编造选型。")]
+     Description("【R1 写部件库】批量建/更新部件（用户 CSV/表格转 JSON）：parts_json=[{part_number,variant?,description?,manufacturer?,type_number?,order_number?}]。写当前选中库须 confirm_selected_db=true，或传 database_path 写白名单内库（不存在自动新建）。型号由用户提供，不编造选型。")]
     public Task<string> PartCreate(
         [Description("部件 JSON 数组字符串")] string parts_json,
         [Description("可选：部件库路径（白名单内）")] string? database_path = null,
@@ -392,7 +394,7 @@ public sealed class EplanTools
         }, ct);
 
     [McpServerTool(Name = "eplan_part_import", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true),
-     Description("【R1 写部件库】导入厂家部件包 .edz/.xml（白名单内 file_path）到部件库，mode=append/update/update_append。写当前选中库须 confirm_selected_db=true。CSV 请转 JSON 用 eplan_part_create。")]
+     Description("【R1 写部件库】导入厂家部件包 .edz/.xml（白名单内 file_path）到部件库，mode=append/update/update_append。传 database_path 导入白名单内库（不存在自动新建，临时切换选中库）；写当前选中库须 confirm_selected_db=true。CSV 请转 JSON 用 eplan_part_create。")]
     public Task<string> PartImport(
         [Description("部件包绝对路径（.edz/.xml，白名单内）")] string file_path,
         [Description("导入模式 append/update/update_append，默认 append")] string mode = "append",
@@ -689,6 +691,7 @@ public sealed class EplanTools
         [Description("原点偏移 X，默认 0")] double x = 0,
         [Description("原点偏移 Y，默认 0")] double y = 0,
         [Description("可选：自动绑部件 JSON 对象 {\"-QF1\":\"部件号\"}，部件号须已存在于当前部件库")] string? parts_json = null,
+        [Description("可选：部件所在库路径（白名单内沙盒库）")] string? parts_database_path = null,
         CancellationToken ct = default)
         => RunAsync("eplan_circuit_start_stop", "circuit_start_stop", "R1", false, () =>
         {
@@ -698,6 +701,7 @@ public sealed class EplanTools
             p["x"] = Validate.Coordinate(x, "x");
             p["y"] = Validate.Coordinate(y, "y");
             if (Validate.OptionalText(parts_json, "parts_json", 8192) is { } pj) p["parts_json"] = pj;
+            if (Validate.OptionalText(parts_database_path, "parts_database_path", 1024) is { } pd) p["parts_database_path"] = pd;
             return p;
         }, ct);
 
@@ -709,6 +713,7 @@ public sealed class EplanTools
         [Description("原点偏移 X，默认 0")] double x = 0,
         [Description("原点偏移 Y，默认 0")] double y = 0,
         [Description("可选：自动绑部件 JSON 对象 {\"-QF1\":\"部件号\"}，部件号须已存在于当前部件库")] string? parts_json = null,
+        [Description("可选：部件所在库路径（白名单内沙盒库）")] string? parts_database_path = null,
         CancellationToken ct = default)
         => RunAsync("eplan_circuit_forward_reverse", "circuit_forward_reverse", "R1", false, () =>
         {
@@ -718,6 +723,7 @@ public sealed class EplanTools
             p["x"] = Validate.Coordinate(x, "x");
             p["y"] = Validate.Coordinate(y, "y");
             if (Validate.OptionalText(parts_json, "parts_json", 8192) is { } pj) p["parts_json"] = pj;
+            if (Validate.OptionalText(parts_database_path, "parts_database_path", 1024) is { } pd) p["parts_database_path"] = pd;
             return p;
         }, ct);
 
@@ -729,6 +735,7 @@ public sealed class EplanTools
         [Description("原点偏移 X，默认 0")] double x = 0,
         [Description("原点偏移 Y，默认 0")] double y = 0,
         [Description("可选：自动绑部件 JSON 对象 {\"-QF1\":\"部件号\"}，部件号须已存在于当前部件库")] string? parts_json = null,
+        [Description("可选：部件所在库路径（白名单内沙盒库）")] string? parts_database_path = null,
         CancellationToken ct = default)
         => RunAsync("eplan_circuit_star_delta", "circuit_star_delta", "R1", false, () =>
         {
@@ -738,6 +745,7 @@ public sealed class EplanTools
             p["x"] = Validate.Coordinate(x, "x");
             p["y"] = Validate.Coordinate(y, "y");
             if (Validate.OptionalText(parts_json, "parts_json", 8192) is { } pj) p["parts_json"] = pj;
+            if (Validate.OptionalText(parts_database_path, "parts_database_path", 1024) is { } pd) p["parts_database_path"] = pd;
             return p;
         }, ct);
 

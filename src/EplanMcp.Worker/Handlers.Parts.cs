@@ -34,6 +34,21 @@ namespace EplanMcp.Worker
             {
                 path = policy.CheckPath(path.Trim(), "database_path");
                 dbLabel = path;
+                if (!File.Exists(path))
+                {
+                    // OpenDatabase 打开不存在的库抛 S030035（2026-12-23
+                    // 沙盒实测）；写路径先 CreateDatabase 建新库，
+                    // 读路径明确报不存在，不假装空库。
+                    if (!forWrite)
+                        throw WorkerException.NotFound(
+                            "部件库不存在：" + path
+                            + "。先用 part_create 传同一 database_path 建库，"
+                            + "或核对路径。",
+                            new JObject { ["databasePath"] = path });
+                    pm.CreateDatabase(path);
+                    ResultUtil.Warn(warnings,
+                        "部件库不存在，已新建：" + path);
+                }
                 return pm.OpenDatabase(path);
             }
             dbLabel = SafeSelected(pm);
@@ -51,6 +66,33 @@ namespace EplanMcp.Worker
         {
             try { return MDPartsManagement.SelectedPartsDatabaseAsString ?? ""; }
             catch { return ""; }
+        }
+
+        /// <summary>
+        /// 临时把指定库设为当前选中库执行 action，事后恢复原选中库。
+        /// ImportParts/AddArticleReference 只认当前选中（系统）库：
+        /// 传 database_path 却不切换会把部件导进/绑到示例库
+        /// （2026-12-23 代码审查发现）。path 为空直接执行。
+        /// </summary>
+        public static T WithSelectedDb<T>(Policy policy, string path,
+            JArray warnings, Func<T> action)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return action();
+            path = policy.CheckPath(path.Trim(), "database_path");
+            var pm = new MDPartsManagement();
+            MDPartsDatabase previous = null;
+            try { previous = pm.SelectedPartsDatabase; } catch { }
+            if (!File.Exists(path))
+            {
+                pm.CreateDatabase(path);
+                ResultUtil.Warn(warnings, "部件库不存在，已新建：" + path);
+            }
+            pm.SelectedPartsDatabase = pm.OpenDatabase(path);
+            try { return action(); }
+            finally
+            {
+                try { pm.SelectedPartsDatabase = previous; } catch { }
+            }
         }
 
         private static string Prop(MDPart part,
@@ -104,24 +146,35 @@ namespace EplanMcp.Worker
                 var all = db.Parts ?? new MDPart[0];
                 var found = new JArray();
                 var matched = 0;
+                var invalid = 0;
                 foreach (var part in all)
                 {
                     if (part == null) continue;
-                    if (query.Length > 0)
+                    // 单条句柄失效（S030006）只跳过该条，不整查失败
+                    // （2026-12-23 实测关键词 3RV2011 曾整查报 S030006）。
+                    try
                     {
-                        var hay = (part.PartNr ?? "") + " "
-                            + (part.Variant ?? "") + " "
-                            + (Prop(part, Properties.MDPartsDatabaseItem
-                                .ARTICLE_DESCR1) ?? "") + " "
-                            + (Prop(part, Properties.MDPartsDatabaseItem
-                                .ARTICLE_MANUFACTURER_NAME) ?? "");
-                        if (hay.IndexOf(query,
-                                StringComparison.OrdinalIgnoreCase) < 0)
-                            continue;
+                        if (query.Length > 0)
+                        {
+                            var hay = (part.PartNr ?? "") + " "
+                                + (part.Variant ?? "") + " "
+                                + (Prop(part, Properties.MDPartsDatabaseItem
+                                    .ARTICLE_DESCR1) ?? "") + " "
+                                + (Prop(part, Properties.MDPartsDatabaseItem
+                                    .ARTICLE_MANUFACTURER_NAME) ?? "");
+                            if (hay.IndexOf(query,
+                                    StringComparison.OrdinalIgnoreCase) < 0)
+                                continue;
+                        }
+                        matched++;
+                        if (found.Count < limit) found.Add(PartJson(part));
                     }
-                    matched++;
-                    if (found.Count < limit) found.Add(PartJson(part));
+                    catch { invalid++; }
                 }
+                if (invalid > 0)
+                    ResultUtil.Warn(warnings,
+                        invalid + " 条部件句柄失效已跳过（S030006 类），"
+                        + "其余结果正常；可重启 Worker 后重试。");
                 var r = ResultUtil.NewResult(warnings);
                 r["database"] = dbLabel;
                 r["query"] = query;
@@ -181,6 +234,7 @@ namespace EplanMcp.Worker
                         continue;
                     }
                     var variant = ((string)row["variant"] ?? "").Trim();
+                    if (variant.Length == 0) variant = "1";
                     MDPart part;
                     var exists = false;
                     try { exists = db.ExistsPart(nr); } catch { }
@@ -199,8 +253,7 @@ namespace EplanMcp.Worker
                     }
                     else
                     {
-                        part = variant.Length > 0
-                            ? db.AddPart(nr, variant) : db.AddPart(nr);
+                        part = db.AddPart(nr, variant);
                     }
                     SetProp(part, Properties.MDPartsDatabaseItem.ARTICLE_DESCR1,
                         (string)row["description"]);
@@ -298,8 +351,16 @@ namespace EplanMcp.Worker
                     countBefore = (db0.Parts ?? new MDPart[0]).Length;
                 }
                 catch { }
-                pm.ImportParts(file, converter, mode, false,
-                    MDPartsManagement.ImportIdentifier.PartNumber, "");
+                // ImportParts 只导入当前选中库；传 database_path 时
+                // 必须临时切换，否则会导进示例库。
+                WithSelectedDb<object>(policy,
+                    string.IsNullOrWhiteSpace(dbPath) ? null : dbPath,
+                    warnings, () =>
+                    {
+                        pm.ImportParts(file, converter, mode, false,
+                            MDPartsManagement.ImportIdentifier.PartNumber, "");
+                        return null;
+                    });
                 try
                 {
                     var db1 = string.IsNullOrWhiteSpace(dbPath)

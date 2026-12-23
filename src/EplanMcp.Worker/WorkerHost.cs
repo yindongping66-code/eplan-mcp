@@ -13,7 +13,7 @@ namespace EplanMcp.Worker
     public sealed class WorkerHost
     {
         public const string Product = "eplan-mcp";
-        public const string Version = "0.5.0";
+        public const string Version = "0.5.1";
         public const int ProtocolVersion = 1;
 
         /// <summary>业务方法清单（共 39 个；worker_restart 为 Server 侧工具不转发）。</summary>

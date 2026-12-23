@@ -817,7 +817,7 @@ namespace EplanMcp.Worker
         /// part_import），不存在时回读 partNumber 为空、verified=false
         /// 并警告，不假装绑定成功。未传 parts_json 返回 null。
         /// </summary>
-        private static JArray BindTemplateParts(Project project, Params p,
+        private static JArray BindTemplateParts(Project project, Policy policy, Params p,
             JArray warnings)
         {
             var raw = p.GetString("parts_json", "partsJson", "parts");
@@ -831,6 +831,12 @@ namespace EplanMcp.Worker
                     new JObject { ["field"] = "parts_json" });
             }
             var arr = new JArray();
+            // 部件在沙盒库时传 parts_database_path 临时切换选中库。
+            return PartsHandlers.WithSelectedDb(policy,
+                p.GetString("parts_database_path", "partsDatabasePath",
+                    "database_path", "databasePath"),
+                warnings, () =>
+            {
             foreach (var kv in map)
             {
                 var tag = kv.Key.Trim();
@@ -876,6 +882,7 @@ namespace EplanMcp.Worker
                 arr.Add(o);
             }
             return arr;
+            });
         }
 
         /// <summary>
@@ -993,7 +1000,7 @@ namespace EplanMcp.Worker
                 r["page"] = EplanHelpers.PageInfoJson(page);
                 r["placed"] = placed;
                 r["placedCount"] = placed.Count;
-                var partBindings = BindTemplateParts(project, p, warnings);
+                var partBindings = BindTemplateParts(project, policy, p, warnings);
                 if (partBindings != null) r["partBindings"] = partBindings;
                 r["powerInfeed"] = "红色箭头中断点 BP（变体3向下）：主回路进电 "
                     + "L1/L2/L3、出线 U/V/W（FR 与电机之间），控制进电 L、"
@@ -1203,7 +1210,7 @@ namespace EplanMcp.Worker
                 r["page"] = EplanHelpers.PageInfoJson(page);
                 r["placed"] = placed;
                 r["placedCount"] = placed.Count;
-                var partBindings = BindTemplateParts(project, p, warnings);
+                var partBindings = BindTemplateParts(project, policy, p, warnings);
                 if (partBindings != null) r["partBindings"] = partBindings;
                 r["powerInfeed"] = "红色箭头中断点 BP：主回路进电 L1/L2/L3、"
                     + "出线 U/V/W（FR 与电机之间），控制进电 L、回线 N；"
@@ -1439,7 +1446,7 @@ namespace EplanMcp.Worker
                 r["page"] = EplanHelpers.PageInfoJson(page);
                 r["placed"] = placed;
                 r["placedCount"] = placed.Count;
-                var partBindings = BindTemplateParts(project, p, warnings);
+                var partBindings = BindTemplateParts(project, policy, p, warnings);
                 if (partBindings != null) r["partBindings"] = partBindings;
                 r["powerInfeed"] = "红色箭头中断点 BP：主回路进电 L1/L2/L3，"
                     + "控制进电 L、回线 N；KM1 主+KM2 角(L1→W2/L2→U2/"

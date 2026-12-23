@@ -65,7 +65,7 @@ class McpClient:
     def initialize(self):
         resp = self.request("initialize", {
             "protocolVersion": "2025-03-26", "capabilities": {},
-            "clientInfo": {"name": "regression-real", "version": "0.5.0"}})
+            "clientInfo": {"name": "regression-real", "version": "0.5.1"}})
         self.proc.stdin.write(json.dumps(
             {"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
         self.proc.stdin.flush()

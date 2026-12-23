@@ -7,7 +7,7 @@ namespace EplanMcp.Server;
 ///
 /// 内部协议（Server ↔ Worker/MockWorker，逐行 JSON-RPC 2.0 over stdin/stdout）：
 /// - 握手方法 "handshake" 返回 {protocolVersion:1, mode:"real"|"mock", mock:bool,
-///   product:"eplan-mcp", version:"0.5.0", eplanVersion:string|null,
+///   product:"eplan-mcp", version:"0.5.1", eplanVersion:string|null,
 ///   tools:[方法名...], policy:{...}}。
 /// - 业务方法名 = 工具名去掉 eplan_ 前缀（如 capabilities、project_create、page_create），
 ///   params 为 JSON 对象，result 为 JSON 对象；错误用 JSON-RPC error，
@@ -21,12 +21,12 @@ namespace EplanMcp.Server;
 /// </summary>
 public static class EplanContract
 {
-    public const string ProductVersion = "0.5.0";
+    public const string ProductVersion = "0.5.1";
     public const int ProtocolVersion = 1;
     public const string ServerName = "eplan-mcp";
     public const string Product = "eplan-mcp";
 
-    /// <summary>MCP 工具名清单（40 个，v0.5.0 含受控编辑/线号/报表/重启/部件库）。Worker 方法名 = 去掉 eplan_ 前缀。</summary>
+    /// <summary>MCP 工具名清单（40 个，v0.5.1 含受控编辑/线号/报表/重启/部件库）。Worker 方法名 = 去掉 eplan_ 前缀。</summary>
     public static readonly string[] ToolNames =
     {
         "eplan_capabilities",

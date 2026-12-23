@@ -1,4 +1,4 @@
-# EPLAN 自动画图 MCP（eplan-mcp）v0.5.0
+# EPLAN 自动画图 MCP（eplan-mcp）v0.5.1
 
 基于 EPLAN 官方 API（Electric P8 2022.0.3，API Extension 授权）控制 EPLAN 自动画图的
 **本地 stdio MCP Server**，供本机 agent（Claude Code / Codex 等支持 MCP 的 Host）直接使用：
@@ -33,12 +33,19 @@ irm https://raw.githubusercontent.com/yindongping66-code/eplan-mcp/main/install.
 
 手动构建/配置见下「本地使用」。
 
+> v0.5.1（40 工具）：部件沙盒库闭环真机验证（2026-12-23）：
+> part_create 传 database_path 时库不存在自动 CreateDatabase 建库，
+> part_import/part_assign/模板绑定传沙盒库时临时切换选中库、事后恢复
+> （导入不再误写示例库），part_search 单条句柄失效只跳过该条。
+> 实测：沙盒库自动建库建 3 件测试部件、parts_json+parts_database_path
+> 绑定 bound 3/7、BOM 出数据、XML 导入沙盒库 3→4 件且示例库 646 件
+> 未变、选中库恢复 ESS_part001。
 > v0.5.0（40 工具）：新增部件库三工具 part_search/part_create/part_import
 > 与模板 parts_json 可选自动绑定。2026-12-23 真机验证部件绑定闭环：
 > part_search 在示例库（646 个部件）搜到真实部件号，起保停模板
 > parts_json 自动绑定 QF1/KM1/M1 三件 verified=true（KM1 绑主功能线圈），
 > validate partBinding bound 3/7，BOM 与部件汇总报表有真实数据行。
-> part_create/part_import 仅 Mock 验证、待真机验证；示例部件功能模板
+> part_create/part_import 已于 v0.5.1 真机验证（见上）；示例部件功能模板
 > 与图上功能数不匹配时 check_run 仍报 error，需真实部件库解决
 > （见 docs/部件库与示例部件表.md）。
 > v0.4.0（37 工具）：v0.3.0 全部功能（起保停/正反转/星三角模板）+
@@ -132,7 +139,7 @@ dotnet build src\EplanMcp.Worker -c Release
 `EPLAN_MCP_WORKER` 不设时 Server 在自身同目录找 `EplanMcp.Worker.exe`。
 配好后先让 agent 调 `eplan_capabilities` 确认 `mode=real`、版本与白名单，再开始画图。
 
-## 工具（40 个，命名 eplan_*；v0.5.0 发布版）
+## 工具（40 个，命名 eplan_*；v0.5.1 发布版）
 
 风险：R0 只读；R1 可逆写（写前自动备份工程目录）；R2 结构写（同样备份）。
 

@@ -533,12 +533,19 @@ namespace EplanMcp.Worker
                     new JObject { ["field"] = "part_number" });
             partNumber = partNumber.Trim();
 
+            var dbPath = p.GetString("database_path", "databasePath");
             return session.WithProject(linkPath, project =>
             {
                 var fn = EplanHelpers.FindMainFunction(project, deviceTag);
-                // AddArticleReference(String, String, UInt32, Boolean)；
-                // 返回值不依赖，写入后回读 ArticleReferences 验证。
-                fn.AddArticleReference(partNumber, variant, (uint)count, false);
+                // AddArticleReference 只认当前选中库；部件在沙盒库时
+                // 传 database_path 临时切换选中库，事后恢复。
+                PartsHandlers.WithSelectedDb<object>(policy, dbPath,
+                    warnings, () =>
+                    {
+                        fn.AddArticleReference(partNumber, variant,
+                            (uint)count, false);
+                        return null;
+                    });
                 var refs = EplanHelpers.ArticleReferencesJson(fn);
                 var verified = false;
                 foreach (JObject o in refs)
@@ -555,6 +562,8 @@ namespace EplanMcp.Worker
                 r["variant"] = variant;
                 r["count"] = count;
                 r["partVerified"] = verified;
+                if (!string.IsNullOrWhiteSpace(dbPath))
+                    r["database"] = dbPath;
                 r["articleReferences"] = refs;
                 r["function"] = EplanHelpers.FunctionInfoJson(fn);
                 if (!verified)
