@@ -772,6 +772,52 @@ public sealed class EplanTools
             return p;
         }, ct);
 
+
+    [McpServerTool(Name = "eplan_circuit_plc_io", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true),
+     Description("【R1 可逆写】一键生成 PLC IO 页：红色箭头进电BP(P24/M 24V)、PLC盒PLCC(SPECIAL)+PLCCPP连接点(左L+/M/I0.0~I0.3、右Q0.0~Q0.3)，DI支路P24母线→SB1/SB2按钮(SSD)/SQ1/SQ2限位(SSM)→DI点，DO支路DO点→H1/H2灯/KM1/KM2线圈→M母线。页不存在自动建，已有功能拒绝叠画。转发前自动备份。2026-12-23 真机验证 validate/check_run 0 error、PDF 目检通过。")]
+    public Task<string> CircuitPlcIo(
+        [Description("工程绝对路径")] string project_path,
+        [Description("页名，默认 +EAA/2")] string page_name = "+EAA/2",
+        [Description("原点偏移 X，默认 0")] double x = 0,
+        [Description("原点偏移 Y，默认 0")] double y = 0,
+        [Description("可选：自动绑部件 JSON 对象 {\"-A1\":\"部件号\"}")] string? parts_json = null,
+        [Description("可选：部件所在库路径")] string? parts_database_path = null,
+        CancellationToken ct = default)
+        => RunAsync("eplan_circuit_plc_io", "circuit_plc_io", "R1", false, () =>
+        {
+            Policy.CheckWritable("eplan_circuit_plc_io", "R1");
+            var p = ProjectParams(project_path);
+            p["page_name"] = Validate.PageName(page_name, "page_name");
+            p["x"] = Validate.Coordinate(x, "x");
+            p["y"] = Validate.Coordinate(y, "y");
+            if (Validate.OptionalText(parts_json, "parts_json", 8192) is { } pj) p["parts_json"] = pj;
+            if (Validate.OptionalText(parts_database_path, "parts_database_path", 1024) is { } pd) p["parts_database_path"] = pd;
+            return p;
+        }, ct);
+
+
+    [McpServerTool(Name = "eplan_circuit_power", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true),
+     Description("【R1 可逆写】一键生成 24V 开关电源页：红色箭头进电BP(L/N/PE)、QF1(FA2二极)→电源DC设备盒(SPECIAL/DC)+DCP端子L/N/PE入/+24V/0V/PE2出，+24V经QF2(FA1)输出保护→BP P24出线、0V→BP M、PE→BP PE+ERDE接地。页不存在自动建，已有功能拒绝叠画。转发前自动备份。2026-12-23 真机验证 validate/check_run 0 error、PDF 目检通过。")]
+    public Task<string> CircuitPower(
+        [Description("工程绝对路径")] string project_path,
+        [Description("页名，默认 +EAA/2")] string page_name = "+EAA/2",
+        [Description("原点偏移 X，默认 0")] double x = 0,
+        [Description("原点偏移 Y，默认 0")] double y = 0,
+        [Description("可选：自动绑部件 JSON 对象 {\"-G1\":\"部件号\"}")] string? parts_json = null,
+        [Description("可选：部件所在库路径")] string? parts_database_path = null,
+        CancellationToken ct = default)
+        => RunAsync("eplan_circuit_power", "circuit_power", "R1", false, () =>
+        {
+            Policy.CheckWritable("eplan_circuit_power", "R1");
+            var p = ProjectParams(project_path);
+            p["page_name"] = Validate.PageName(page_name, "page_name");
+            p["x"] = Validate.Coordinate(x, "x");
+            p["y"] = Validate.Coordinate(y, "y");
+            if (Validate.OptionalText(parts_json, "parts_json", 8192) is { } pj) p["parts_json"] = pj;
+            if (Validate.OptionalText(parts_database_path, "parts_database_path", 1024) is { } pd) p["parts_database_path"] = pd;
+            return p;
+        }, ct);
+
     [McpServerTool(Name = "eplan_function_find", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = true),
      Description("【R0 只读】在既有工程里按设备标识/符号名定位功能：返回页、坐标、符号、主功能标记、部件引用。query 为空列全部（limit 截断），page_name 可选限定页。编辑既有工程前先用它确认对象。")]
     public Task<string> FunctionFind(

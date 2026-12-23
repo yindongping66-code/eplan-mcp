@@ -134,7 +134,7 @@ def main():
             tool_names = [t["name"] for t in tools]
             print(f"tools/list count: {len(tools)}")
             print(f"tools: {', '.join(tool_names)}")
-            check("tools/list 数量 = 41", len(tools) == 41)
+            check("tools/list 数量 = 43", len(tools) == 43)
             check("tools/list 含 eplan_capabilities 与 eplan_action_execute",
                   "eplan_capabilities" in tool_names and "eplan_action_execute" in tool_names)
 
@@ -246,6 +246,18 @@ def main():
             check("circuit_vfd ok 且有备份",
                   vfd["ok"] and bool(vfd["backupPath"])
                   and vfd["result"]["placedCount"] == 24)
+
+            plc = client.call_tool("eplan_circuit_plc_io", {
+                "project_path": project_path, "page_name": "+EAA/6"})
+            check("circuit_plc_io ok 且有备份",
+                  plc["ok"] and bool(plc["backupPath"])
+                  and plc["result"]["placedCount"] == 33)
+
+            power = client.call_tool("eplan_circuit_power", {
+                "project_path": project_path, "page_name": "+EAA/7"})
+            check("circuit_power ok 且有备份",
+                  power["ok"] and bool(power["backupPath"])
+                  and power["result"]["placedCount"] == 16)
 
             validate = client.call_tool("eplan_drawing_validate",
                                         {"project_path": project_path})

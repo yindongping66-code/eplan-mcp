@@ -1,4 +1,4 @@
-# EPLAN 自动画图 MCP（eplan-mcp）v0.6.0
+# EPLAN 自动画图 MCP（eplan-mcp）v0.7.0
 
 基于 EPLAN 官方 API（Electric P8 2022.0.3，API Extension 授权）控制 EPLAN 自动画图的
 **本地 stdio MCP Server**，供本机 agent（Claude Code / Codex 等支持 MCP 的 Host）直接使用：
@@ -33,6 +33,12 @@ irm https://raw.githubusercontent.com/yindongping66-code/eplan-mcp/main/install.
 
 手动构建/配置见下「本地使用」。
 
+> v0.7.0（43 工具）：新增 PLC IO 模板 eplan_circuit_plc_io
+> （PLCC 盒+PLCCPP 连接点）与 24V 开关电源模板 eplan_circuit_power
+> （DC 盒+DCP 端子 L/N/PE 入、+24V/0V/PE2 出），2026-12-23 真机
+> 沙盒验证：两模板 drawing_validate/check_run 均 0 error（warning
+> 仅部件未绑定）、PDF 整页目检通过。六模板（起保停/正反转/星三角/
+> 变频器/PLC IO/电源）全部真机验证。
 > v0.6.0（41 工具）：新增变频器 VFD 模板 eplan_circuit_vfd 与
 > eplan_function_move 跨页移动（target_page），2026-12-23 真机沙盒验证：
 > VFD 页 drawing_validate/check_run 0 error（warning 仅部件未绑定），
@@ -144,7 +150,7 @@ dotnet build src\EplanMcp.Worker -c Release
 `EPLAN_MCP_WORKER` 不设时 Server 在自身同目录找 `EplanMcp.Worker.exe`。
 配好后先让 agent 调 `eplan_capabilities` 确认 `mode=real`、版本与白名单，再开始画图。
 
-## 工具（41 个，命名 eplan_*）
+## 工具（43 个，命名 eplan_*）
 
 风险：R0 只读；R1 可逆写（写前自动备份工程目录）；R2 结构写（同样备份）。
 
@@ -186,6 +192,8 @@ dotnet build src\EplanMcp.Worker -c Release
 | eplan_function_find | R0 | 按标识/符号名定位既有功能（页/坐标/符号/主功能/部件引用） | 🆕 编辑既有工程前先定位 |
 | eplan_page_remove | R2 | 受控删页（dry-run 默认、confirm=true 真删、备份、拒删最后一页） | ✅ 2026-12-23 真机沙盒验证（dry-run/confirm/拒删最后一页） |
 | eplan_function_remove | R2 | 受控删功能（dry-run/confirm/备份，同名须消歧，删后重建连接） | ✅ 2026-12-23 真机验证 |
+| eplan_circuit_plc_io | R1 | 一键生成 PLC IO 页（PLCC 盒+PLCCPP 左 L+/M/I0.0~I0.3 右 Q0.0~Q0.3，DI 按钮/限位、DO 灯/线圈，P24/M 进电） | ✅ 2026-12-23 真机验证 validate/check_run 0 error、PDF 目检通过 |
+| eplan_circuit_power | R1 | 一键生成 24V 开关电源页（BP L/N/PE 进电、QF1 FA2、DC 盒+DCP 端子 L/N/PE 入/+24V/0V/PE2 出、QF2 FA1 输出保护、BP P24/M 出线、PE 接地） | ✅ 2026-12-23 真机验证 validate/check_run 0 error、PDF 目检通过 |
 | eplan_circuit_vfd | R1 | 一键生成变频器页（DC 设备盒+DCP 端子 R/S/T/U/V/W/DI1/COM+QF+电机+PE） | ✅ 2026-12-23 真机验证 validate/check_run 0 error、PDF 整页目检通过（GBOX33 是整流器非变频，未采用） |
 | eplan_function_move | R1 | 移动功能（同页绝对/增量；target_page 跨页，同步名称+重建连接+回读） | ✅ 同页/跨页 2026-12-23 真机验证（跨页移出移回回读正确） |
 | eplan_page_rename | R1 | 页重命名并同步放置名称（NameService(page).EvaluateAndSetAllNames） | ✅ 2026-12-23 真机验证；NameService(page) 修复后复验无 EvaluateAndSetAllNames 警告 |

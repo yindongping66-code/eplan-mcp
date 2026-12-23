@@ -58,6 +58,8 @@ namespace EplanMcp.Worker
                 var infos = new List<FnInfo>();
                 var interruptionPoints = new JArray();
                 var pinsViaInterruptionPoint = new JArray();
+                var pinsViaConnectionSymbol = new JArray();
+                var connectionSymbols = new JArray();
                 var pagesChecked = new JArray();
 
                 foreach (var page in project.Pages ?? new Page[0])
@@ -108,6 +110,46 @@ namespace EplanMcp.Worker
                         var all = ReflectUtil.GetProp(page, "AllPlacements");
                         foreach (var pl in ReflectUtil.ToObjectList(all))
                         {
+                            // 连接符号（T 节点/拐角）不是 Function：
+                            // 母线分支引脚的连接不进 Pin.Connections
+                            // （2026-12-23 PLC IO 真机：TOUR/TOUL
+                            // 分支 8 引脚恒 0，图面红线连通），收集
+                            // 位置作对齐判据证据。
+                            var sr = pl as SymbolReference;
+                            if (sr != null && !(pl is InterruptionPoint)
+                                && !(pl is Function))
+                            {
+                                string csSymbol = null;
+                                try
+                                {
+                                    var cv = ReflectUtil.GetProp(sr, "SymbolVariant");
+                                    var cp = cv == null ? null
+                                        : ReflectUtil.GetProp(cv, "Parent");
+                                    if (cp != null)
+                                        csSymbol = ReflectUtil.GetPropString(cp, "Name");
+                                }
+                                catch { }
+                                var cs = (csSymbol ?? "").ToUpperInvariant();
+                                if (cs == "TOUR" || cs == "TOUL" || cs == "TLRO"
+                                    || cs == "TLRU" || cs == "TP" || cs == "CO")
+                                {
+                                    var cso = new JObject
+                                    {
+                                        ["page"] = pageName,
+                                        ["symbol"] = csSymbol,
+                                        ["graphicalConnectionCount"] =
+                                            EplanHelpers.GraphicalConnectionsJson(sr).Count
+                                    };
+                                    try
+                                    {
+                                        cso["x"] = sr.Location.X;
+                                        cso["y"] = sr.Location.Y;
+                                    }
+                                    catch { }
+                                    connectionSymbols.Add(cso);
+                                }
+                                continue;
+                            }
                             var ip = pl as InterruptionPoint;
                             if (ip == null) continue;
                             string ipName = null, ipSymbol = null;
@@ -195,7 +237,8 @@ namespace EplanMcp.Worker
                     var sym = ((string)ipo["symbol"] ?? "").ToUpperInvariant();
                     if (sym.StartsWith("BP")
                         && (n == "L1" || n == "L2" || n == "L3"
-                            || n == "L" || n == "N"))
+                            || n == "L" || n == "N" || n == "P24"
+                            || n == "+24V" || n == "24V" || n == "M"))
                         hasPower = true;
                     // 中断点名称图面未显示（VisibleName 空/带前导符）。
                     var vis = ((string)ipo["visibleName"] ?? "").Trim();
@@ -244,7 +287,10 @@ namespace EplanMcp.Worker
                 // S 触点是自锁辅助而非错选主触点，不报 WRONG_SYMBOL_ROLE。
                 var mainContactKeys = new HashSet<string>();
                 foreach (var i in infos)
-                    if ((i.Symbol ?? "").ToUpperInvariant() == "SL")
+                    // SL 主触点或同标识线圈 K 在页时，S 是该设备
+                    // 辅助触点（自锁/运行指示），非错选主触点。
+                    if ((i.Symbol ?? "").ToUpperInvariant() == "SL"
+                        || (i.Symbol ?? "").ToUpperInvariant() == "K")
                         mainContactKeys.Add((i.Page ?? "") + "|" + (i.Tag ?? ""));
 
                 foreach (var i in infos)
@@ -357,6 +403,49 @@ namespace EplanMcp.Worker
                                                 .GraphicalConnectionsJson(i.Fn).Count;
                                             if (ipSegs > 0 || fnSegs > 0)
                                             { viaIp = ipo; break; }
+                                        }
+                                        // 经 T 节点/拐角连接符号分支：
+                                        // 引脚正对同页连接符号（距离
+                                        // 4~48mm）且该符号有自动连接
+                                        // 线段回读，视为连通。
+                                        JObject viaCs = null;
+                                        if (viaIp == null)
+                                            foreach (JObject cso in connectionSymbols)
+                                            {
+                                                if ((string)cso["page"] != i.Page) continue;
+                                                double csX, csY;
+                                                try
+                                                {
+                                                    csX = (double)cso["x"];
+                                                    csY = (double)cso["y"];
+                                                }
+                                                catch { continue; }
+                                                var dist = Math.Abs(csX - pinAbsX)
+                                                    + Math.Abs(csY - pinAbsY);
+                                                var alignedCs =
+                                                    (dir == "Left" && Math.Abs(csY - pinAbsY) < 0.6 && csX < pinAbsX)
+                                                    || (dir == "Right" && Math.Abs(csY - pinAbsY) < 0.6 && csX > pinAbsX)
+                                                    || (dir == "Up" && Math.Abs(csX - pinAbsX) < 0.6 && csY > pinAbsY)
+                                                    || (dir == "Down" && Math.Abs(csX - pinAbsX) < 0.6 && csY < pinAbsY);
+                                                if (!alignedCs || dist < 4 || dist > 48)
+                                                    continue;
+                                                var csSegs = 0;
+                                                try { csSegs = (int)cso["graphicalConnectionCount"]; } catch { }
+                                                if (csSegs > 0) { viaCs = cso; break; }
+                                            }
+                                        if (viaCs != null)
+                                        {
+                                            pinsViaConnectionSymbol.Add(
+                                                new JObject
+                                                {
+                                                    ["page"] = i.Page,
+                                                    ["deviceTag"] = i.Ident,
+                                                    ["pinIndex"] = pin.Index,
+                                                    ["pinName"] = SafeStr(() => pin.Name),
+                                                    ["connectionSymbol"] = viaCs["symbol"],
+                                                    ["graphicalConnectionCount"] = viaCs["graphicalConnectionCount"]
+                                                });
+                                            continue;
                                         }
                                         if (viaIp != null)
                                         {
@@ -621,12 +710,15 @@ namespace EplanMcp.Worker
                             pageGroup.Key, null, null);
                 }
 
-                // 6e) 变频器：DC 设备盒须配 DCP 端子（R/S/T/U/V/W
-                // 至少 6 个），DCP 未连接引脚升 error（端子悬空
-                // 即主回路断，画了盒不算连通）。
+                // 6e) DC 设备盒（变频器/开关电源共用 DC+DCP）：
+                // 按 DCP 端子代号区分——含 R/S/T/U/V/W/DI1 为
+                // 变频，含 L/N/+24V/0V/P24 为电源；DCP 未连接
+                // 引脚升 error，端子不足 6 个升 error。
                 foreach (var pageGroup in GroupByPage(infos))
                 {
                     var dcCount = 0; var dcpCount = 0;
+                    var isPower = false; var isVfd = false;
+                    var pinNamesAll = new HashSet<string>();
                     foreach (var i in pageGroup.Value)
                     {
                         var symV = (i.Symbol ?? "").ToUpperInvariant();
@@ -634,17 +726,99 @@ namespace EplanMcp.Worker
                         if (symV == "DCP")
                         {
                             dcpCount++;
+                            foreach (var pn in i.PinNames)
+                                pinNamesAll.Add(pn.ToUpperInvariant());
+                        }
+                    }
+                    foreach (var pn in pinNamesAll)
+                    {
+                        if (pn == "R" || pn == "S" || pn == "T"
+                            || pn == "U" || pn == "V" || pn == "W"
+                            || pn == "DI1") isVfd = true;
+                        if (pn == "L" || pn == "N" || pn == "+24V"
+                            || pn == "0V" || pn == "P24") isPower = true;
+                    }
+                    var kind = isPower && !isVfd ? "电源" : "变频";
+                    var codePrefix = isPower && !isVfd ? "POWER" : "VFD";
+                    foreach (var i in pageGroup.Value)
+                    {
+                        if ((i.Symbol ?? "").ToUpperInvariant() != "DCP")
+                            continue;
+                        if (i.UnconnectedPins > 0)
+                            AddIssue(issues, "error",
+                                codePrefix + "_TERMINAL_UNCONNECTED",
+                                (i.Ident ?? i.Tag) + " " + kind
+                                + "端子 DCP 引脚无逻辑连接，回路断开"
+                                + "（先 connection_generate 再校验）。",
+                                i.Page, i.Ident, i);
+                    }
+                    if (dcCount > 0 && dcpCount < 6)
+                        AddIssue(issues, "error",
+                            codePrefix + "_TERMINALS_MISSING",
+                            kind + " DC 盒只有 " + dcpCount
+                            + " 个 DCP 端子，应至少 6 个"
+                            + (codePrefix == "POWER"
+                                ? "（L/N/PE 入、+24V/0V/PE2 出）。"
+                                : "（R/S/T/U/V/W+DI1/COM）。"),
+                            pageGroup.Key, null, null);
+                    if (dcCount > 0 && codePrefix == "POWER")
+                        foreach (var term in new[] { "L", "N", "PE",
+                                                     "+24V", "0V", "PE2" })
+                            if (!pinNamesAll.Contains(term))
+                                AddIssue(issues, "error",
+                                    "POWER_TERMINALS_MISSING",
+                                    "开关电源缺端子代号 " + term
+                                    + "（应 L/N/PE 入、+24V/0V/PE2 出齐全）。",
+                                    pageGroup.Key, null, null);
+                    // 电源页任一未连引脚升 error（同 PLC IO：
+                    // QF/接地悬空不能只报 warning）。
+                    if (dcCount > 0 && codePrefix == "POWER")
+                        foreach (var i in pageGroup.Value)
+                            if (i.UnconnectedPins > 0
+                                && (i.Symbol ?? "").ToUpperInvariant()
+                                   != "DCP")
+                                AddIssue(issues, "error",
+                                    "POWER_UNCONNECTED_PIN",
+                                    (i.Ident ?? i.Tag) + " 有 "
+                                    + i.UnconnectedPins
+                                    + " 个引脚无逻辑连接，电源回路不完整"
+                                    + "（查 QF/PE 接地路由）。",
+                                    pageGroup.Key, i.Ident, i);
+                }
+
+                // 6f) PLC IO：PLCC 盒须配 PLCCPP 连接点
+                // （电源 L+/M+DI+DO 至少 6 个），连接点未连接
+                // 升 error（IO 点悬空即回路断）。
+                foreach (var pageGroup in GroupByPage(infos))
+                {
+                    var plccCount = 0; var pointCount = 0;
+                    foreach (var i in pageGroup.Value)
+                    {
+                        var symP = (i.Symbol ?? "").ToUpperInvariant();
+                        if (symP == "PLCC") plccCount++;
+                        if (symP == "PLCCPP")
+                        {
+                            pointCount++;
                             if (i.UnconnectedPins > 0)
-                                AddIssue(issues, "error", "VFD_TERMINAL_UNCONNECTED",
-                                    (i.Ident ?? i.Tag) + " 变频端子 DCP 引脚无逻辑连接，"
-                                    + "主/控制回路断开（先 connection_generate 再校验）。",
+                                AddIssue(issues, "error", "PLC_IO_POINT_UNCONNECTED",
+                                    (i.Ident ?? i.Tag) + " PLC 连接点 PLCCPP 引脚无逻辑连接，"
+                                    + "IO/电源回路断开（先 connection_generate 再校验）。",
                                     i.Page, i.Ident, i);
                         }
                     }
-                    if (dcCount > 0 && dcpCount < 6)
-                        AddIssue(issues, "error", "VFD_TERMINALS_MISSING",
-                            "变频器 DC 盒只有 " + dcpCount + " 个 DCP 端子，"
-                            + "应至少 R/S/T/U/V/W 6 个（+DI1/COM 控制端子）。",
+                    if (plccCount > 0)
+                        foreach (var i in pageGroup.Value)
+                            if (i.UnconnectedPins > 0
+                                && (i.Symbol ?? "").ToUpperInvariant() != "PLCCPP")
+                                AddIssue(issues, "error", "PLC_IO_UNCONNECTED_PIN",
+                                    (i.Ident ?? i.Tag) + " 有 " + i.UnconnectedPins
+                                    + " 个引脚无逻辑连接，PLC IO 支路不完整"
+                                    + "（查母线分支节点方向/电源点路由）。",
+                                    pageGroup.Key, i.Ident, i);
+                    if (plccCount > 0 && pointCount < 6)
+                        AddIssue(issues, "error", "PLC_IO_POINTS_MISSING",
+                            "PLC 盒 PLCC 只有 " + pointCount + " 个 PLCCPP 连接点，"
+                            + "应至少电源 L+/M 与 DI/DO 共 6 个。",
                             pageGroup.Key, null, null);
                 }
 
@@ -791,6 +965,7 @@ namespace EplanMcp.Worker
                 r["functionCount"] = infos.Count;
                 r["interruptionPoints"] = interruptionPoints;
                 r["pinsViaInterruptionPoint"] = pinsViaInterruptionPoint;
+                r["pinsViaConnectionSymbol"] = pinsViaConnectionSymbol;
                 r["issueCount"] = issues.Count;
                 r["errorCount"] = errors;
                 r["warningCount"] = warns;
@@ -1613,6 +1788,323 @@ namespace EplanMcp.Worker
             }, "circuit_vfd");
         }
 
+
+        // ---------- circuit_plc_io（PLC IO 模板） ----------
+
+        /// <summary>
+        /// 一键生成 PLC IO 页：BP P24/M 24V 进电，PLC 盒
+        /// PLCC(SPECIAL)+PLCCPP 连接点（左边缘变体1引脚朝左：
+        /// L+/M 电源、I0.0~I0.3 DI；右边缘变体3引脚朝右：
+        /// Q0.0~Q0.3 DO）。DI 支路 P24 母线(x=72,TOUR 分支)
+        /// →SB1/SB2 按钮(SSD 变体1横向)/SQ1/SQ2 限位(SSM
+        /// 变体1)→DI 点；DO 支路 DO 点→H1/H2 灯(H 变体1)/
+        /// KM1/KM2 线圈(K 变体1)→M 母线(x=288,TOUL 分支)。
+        /// 符号实测（2026-12-23）：P8 Tutorial PLC_DI_DO 宏
+        /// 回读 PLCC 主功能+PLCCPP 左 DI/右 DO；沙盒放置
+        /// PLCCPP 变体0/1/2/3 引脚 Up/Left/Down/Right，
+        /// SSD/SSM/H 变体1 引脚 (±4,0) 横向。盒体四参 Create
+        /// 设 LogicalArea (148,116)-(228,236) 包围连接点
+        /// （同 VFD DC 盒 fix3/fix4 路径）。页不存在自动建，
+        /// 已有功能拒绝叠画。2026-12-23 真机验证 validate/check_run 0 error、PDF 目检通过。
+        /// </summary>
+        public static JObject CircuitPlcIo(EplanSession session, Policy policy, Params p)
+        {
+            var warnings = new JArray();
+            var linkPath = ProjectHandlers.RequireProjectPath(policy, p);
+            var pageName = p.GetString("page_name", "pageName", "page") ?? "+EAA/2";
+            var ox = p.GetDouble(0, "x", "origin_x", "originX");
+            var oy = p.GetDouble(0, "y", "origin_y", "originY");
+            var plc = Tag(p, "plc_tag", "-A1");
+
+            return session.WithProject(linkPath, project =>
+            {
+                var page = EnsureEmptyCircuitPage(project, pageName,
+                    "PLC IO 电路", warnings);
+                var placed = new JArray();
+                _placedInterruptionPoints.Clear();
+                var rows = new[] { 188.0, 172.0, 156.0, 140.0 };
+                var diKeys = new[] { "pushbutton_no", "pushbutton_no",
+                    "sensor_limit_no", "sensor_limit_no" };
+                var diTags = new[] { "-SB1", "-SB2", "-SQ1", "-SQ2" };
+                var doKeys = new[] { "lamp", "lamp", "coil", "coil" };
+                var doTags = new[] { "-H1", "-H2", "-KM1", "-KM2" };
+                var doDesig = new[] { new[] { "X1", "X2" },
+                    new[] { "X1", "X2" }, new[] { "A1", "A2" },
+                    new[] { "A1", "A2" } };
+
+                // P24 母线 x=72：上下 BP 同名配对，TOUR 向右分支
+                // （下端接 BP 不留悬空桩，星三角实测教训）。
+                // 母线只在上端放 BP：上下两端+电源点同名 3 个
+                // 中断点会报环形连接（2026-12-23 真机 check
+                // InterruptionPoints error x2）；下端止于最低
+                // 分支 TOUR，不留悬空桩。
+                PlaceInterruptionPoint(project, page, "P24",
+                    ox + 72, oy + 252, placed, warnings);
+                for (var i = 0; i < 4; i++)
+                {
+                    PlaceConnSymbol(project, page, "TOUR",
+                        ox + 72, oy + rows[i], placed, warnings);
+                    PlaceFn(project, page, diKeys[i], ox + 104,
+                        oy + rows[i], diTags[i], placed, warnings,
+                        new[] { "13", "14" }, variantIndex: 1);
+                    PlaceFn(project, page, "plc_point", ox + 148,
+                        oy + rows[i], plc, placed, warnings,
+                        new[] { "I0." + i }, hideTagDisplay: true,
+                        mainFunction: false, variantIndex: 1);
+                }
+                // PLC 电源点 L+/M 落盒顶边（变体0引脚朝上），
+                // BP 在正上方竖直接入（同 VFD COM 底边路径）。
+                // 旧版左边缘+左侧 BP：BP 竖直符号上下相邻
+                // 彼此直连成 P24-M 短接图面、电源点实际悬空，
+                // validate 对齐判据还误认连通（2026-12-23
+                // 真机 PDF 目检）。P24/M 各恰 2 个同名中断点
+                // （母线端+电源端）不成环。
+                PlaceFn(project, page, "plc_point", ox + 164, oy + 236,
+                    plc, placed, warnings, new[] { "L+" },
+                    hideTagDisplay: true, mainFunction: false,
+                    variantIndex: 0);
+                PlaceInterruptionPoint(project, page, "P24",
+                    ox + 164, oy + 252, placed, warnings);
+                PlaceFn(project, page, "plc_point", ox + 180, oy + 236,
+                    plc, placed, warnings, new[] { "M" },
+                    hideTagDisplay: true, mainFunction: false,
+                    variantIndex: 0);
+                PlaceInterruptionPoint(project, page, "M",
+                    ox + 180, oy + 252, placed, warnings);
+                PlacePlcBox(project, page, ox, oy, plc, placed, warnings);
+                // DO 支路 + M 母线 x=288（TOUL 向左分支）。
+                PlaceInterruptionPoint(project, page, "M",
+                    ox + 288, oy + 252, placed, warnings);
+                for (var i = 0; i < 4; i++)
+                {
+                    PlaceFn(project, page, "plc_point", ox + 228,
+                        oy + rows[i], plc, placed, warnings,
+                        new[] { "Q0." + i }, hideTagDisplay: true,
+                        mainFunction: false, variantIndex: 3);
+                    if (i < 2)
+                    {
+                        // 指示灯经对应 KM 辅助触点（S 变体1
+                        // 横向，2026-12-23 沙盒实测引脚 ±4）
+                        // 串联作运行指示；同时线圈有匹配触点，
+                        // 否则 check 报线圈无匹配触点 error。
+                        PlaceFn(project, page, "aux_no", ox + 244,
+                            oy + rows[i], "-KM" + (i + 1), placed,
+                            warnings, new[] { "13", "14" },
+                            mainFunction: false, variantIndex: 1);
+                        PlaceFn(project, page, doKeys[i], ox + 268,
+                            oy + rows[i], doTags[i], placed, warnings,
+                            doDesig[i], variantIndex: 1);
+                    }
+                    else
+                        PlaceFn(project, page, doKeys[i], ox + 256,
+                            oy + rows[i], doTags[i], placed, warnings,
+                            doDesig[i], variantIndex: 1);
+                    PlaceConnSymbol(project, page, "TOUL",
+                        ox + 288, oy + rows[i], placed, warnings);
+                }
+
+                FinishCircuitTemplate(project, page, warnings);
+
+                var r = ResultUtil.NewResult(warnings);
+                r["projectPath"] = linkPath;
+                r["page"] = EplanHelpers.PageInfoJson(page);
+                r["placed"] = placed;
+                r["placedCount"] = placed.Count;
+                var partBindings = BindTemplateParts(project, policy, p, warnings);
+                if (partBindings != null) r["partBindings"] = partBindings;
+                r["powerInfeed"] = "红色箭头 BP：P24(+24V)/M(0V) 进电，"
+                    + "PLC 电源 L+/M，DI I0.0~I0.3（SB/SQ→P24），"
+                    + "DO Q0.0~Q0.3（H/KM 负载→M）";
+                ResultUtil.Warn(warnings,
+                    "PLC 为 PLCC 盒+PLCCPP 连接点（宏实证画法）；"
+                    + "DI 为两线触点示意，三线传感器供电/DO 公共端"
+                    + "接法按实际 PLC 与器件手册核对。2026-12-23 真机验证 validate/check_run 0 error、PDF 目检通过。");
+                return r;
+            }, "circuit_plc_io");
+        }
+
+
+        // ---------- circuit_power（24V 开关电源模板） ----------
+
+        /// <summary>
+        /// 一键生成 24V 开关电源页：BP 进电 L/N/PE，L/N 经
+        /// QF1(FA2 二极，极距16) 入电源盒，PE 直入；电源本体
+        /// DC 设备盒(SPECIAL/DC)+DCP 端子 L/N/PE 入、+24V/0V/PE2
+        /// 出（下排 PE 改代号 PE2：同设备两端子同代号 PE
+        /// 触发 check 连接点代号重复，2026-12-23 真机首验）；+24V 经 QF2(FA1 单极) 输出保护→BP P24 出线，
+        /// 0V→BP M 出线，PE→BP PE+ERDE 接地。符号实测
+        /// （2026-12-23）：ESS 24VDC_Supply 宏 -TB1=DC 盒+
+        /// DCP/DCP2 端子；Tutorial Supply_24DC 宏 -TA1=G22
+        /// 变换器（引脚(0,±8)/(16,±8)）无端子代号位不用，
+        /// FC 为 FA1；沙盒放置 FA2 引脚(0,±4)/(16,±4)、
+        /// FA1/F1 引脚(0,±4)、GBOX32 五引脚盒语义未定不用。
+        /// 盒体四参 Create 逻辑区 (64,164)-(128,212) 包围端子
+        /// （同 VFD fix3/fix4 路径）。页不存在自动建，已有
+        /// 功能拒绝叠画。2026-12-23 真机验证 validate/check_run 0 error、PDF 目检通过。
+        /// </summary>
+        public static JObject CircuitPower(EplanSession session, Policy policy, Params p)
+        {
+            var warnings = new JArray();
+            var linkPath = ProjectHandlers.RequireProjectPath(policy, p);
+            var pageName = p.GetString("page_name", "pageName", "page") ?? "+EAA/2";
+            var ox = p.GetDouble(0, "x", "origin_x", "originX");
+            var oy = p.GetDouble(0, "y", "origin_y", "originY");
+            var qf1 = Tag(p, "qf_tag", "-QF1");
+            var qf2 = Tag(p, "qf2_tag", "-QF2");
+            var psu = Tag(p, "psu_tag", "-G1");
+
+            return session.WithProject(linkPath, project =>
+            {
+                var page = EnsureEmptyCircuitPage(project, pageName,
+                    "24V 开关电源电路", warnings);
+                var placed = new JArray();
+                _placedInterruptionPoints.Clear();
+
+                PlaceInterruptionPoint(project, page, "L", ox + 80, oy + 252, placed, warnings);
+                PlaceInterruptionPoint(project, page, "N", ox + 96, oy + 252, placed, warnings);
+                PlaceInterruptionPoint(project, page, "PE", ox + 112, oy + 252, placed, warnings);
+                // FA2 二极极距 16：L 极 x=80、N 极 x=96。
+                PlaceFn(project, page, "breaker_2p", ox + 80, oy + 228, qf1, placed, warnings,
+                    new[] { "1", "2", "3", "4" });
+                PlaceFn(project, page, "psu_terminal", ox + 80, oy + 204, psu, placed, warnings,
+                    new[] { "L" }, hideTagDisplay: true, mainFunction: false, variantIndex: 0);
+                PlaceFn(project, page, "psu_terminal", ox + 96, oy + 204, psu, placed, warnings,
+                    new[] { "N" }, hideTagDisplay: true, mainFunction: false, variantIndex: 0);
+                PlaceFn(project, page, "psu_terminal", ox + 112, oy + 204, psu, placed, warnings,
+                    new[] { "PE" }, hideTagDisplay: true, mainFunction: false, variantIndex: 0);
+                PlaceDeviceBox(project, page, ox, oy, psu, placed, warnings,
+                    64, 164, 128, 212, 78, 190, "psu_box");
+                PlaceFn(project, page, "psu_terminal", ox + 80, oy + 176, psu, placed, warnings,
+                    new[] { "+24V" }, hideTagDisplay: true, mainFunction: false, variantIndex: 2);
+                PlaceFn(project, page, "psu_terminal", ox + 96, oy + 176, psu, placed, warnings,
+                    new[] { "0V" }, hideTagDisplay: true, mainFunction: false, variantIndex: 2);
+                PlaceFn(project, page, "psu_terminal", ox + 112, oy + 176, psu, placed, warnings,
+                    new[] { "PE2" }, hideTagDisplay: true, mainFunction: false, variantIndex: 2);
+                // +24V 输出保护 FA1→BP P24；0V→BP M；PE→BP PE+接地。
+                PlaceFn(project, page, "breaker_1p", ox + 80, oy + 140, qf2, placed, warnings,
+                    new[] { "1", "2" });
+                PlaceInterruptionPoint(project, page, "P24", ox + 80, oy + 116, placed, warnings);
+                PlaceInterruptionPoint(project, page, "M", ox + 96, oy + 140, placed, warnings);
+                PlaceInterruptionPoint(project, page, "PE", ox + 112, oy + 140, placed, warnings);
+                PlaceFn(project, page, "earth", ox + 112, oy + 124, "-PE",
+                    placed, warnings, new[] { "PE" }, hideTagDisplay: true,
+                    mainFunction: true);
+
+                FinishCircuitTemplate(project, page, warnings);
+
+                var r = ResultUtil.NewResult(warnings);
+                r["projectPath"] = linkPath;
+                r["page"] = EplanHelpers.PageInfoJson(page);
+                r["placed"] = placed;
+                r["placedCount"] = placed.Count;
+                var partBindings = BindTemplateParts(project, policy, p, warnings);
+                if (partBindings != null) r["partBindings"] = partBindings;
+                r["powerInfeed"] = "红色箭头 BP：进电 L/N/PE→QF1(FA2)→电源 L/N/PE，"
+                    + "+24V→QF2(FA1)→BP P24 出线，0V→BP M，PE→BP PE+ERDE 接地";
+                ResultUtil.Warn(warnings,
+                    "开关电源为 DC 设备盒+DCP 端子（ESS 24VDC_Supply 宏实证）；"
+                    + "输入电压/功率/冗余/缓冲未画，按实际电源手册核对端子与保护定值。"
+                    + "2026-12-23 真机验证 validate/check_run 0 error、PDF 目检通过。");
+                return r;
+            }, "circuit_power");
+        }
+
+        /// <summary>放 PLC PLCC 盒：逻辑区 (148,116)-(228,236)
+        /// 包围左右连接点，-A1 标识移盒内左上（同 PlaceVfdBox）。</summary>
+        private static Function PlacePlcBox(Project project, Page page,
+            double ox, double oy, string tag, JArray placed, JArray warnings)
+        {
+            var variant = EplanHelpers.ResolveSymbolVariant(
+                project, "SPECIAL", "PLCC", 0, warnings);
+            var start = new PointD(ox + 148, oy + 116);
+            var end = new PointD(ox + 228, oy + 236);
+            var fn = new Function();
+            var createdVia = "Function.Create(Page,SymbolVariant,PointD,PointD)";
+            try { fn.Create(page, variant, start, end); }
+            catch (Exception ex)
+            {
+                ResultUtil.Warn(warnings,
+                    "PLCC 盒四参 Create 失败，回退两参+SetLogicalArea："
+                    + ex.Message);
+                fn = new Function();
+                fn.Create(page, variant);
+                fn.Location = start;
+                createdVia = "Function.Create(Page,SymbolVariant)+SetLogicalArea";
+                try { fn.SetLogicalArea(start, end); }
+                catch (Exception ex2)
+                {
+                    ResultUtil.Warn(warnings,
+                        "PLCC 盒 SetLogicalArea 失败，盒体可能仍是默认"
+                        + "小框，请整页目检：" + ex2.Message);
+                }
+            }
+            try { fn.ManualPlacementType = page.PageType; } catch { }
+            EplanHelpers.TrySetDeviceTag(fn, tag, warnings);
+            try { fn.IsMainFunction = true; }
+            catch (Exception ex)
+            {
+                ResultUtil.Warn(warnings,
+                    "设 PLCC 盒主功能标记失败（" + tag + "）：" + ex.Message);
+            }
+            var crossRefSuppressed =
+                EplanHelpers.SuppressCrossReference(fn, warnings);
+            try
+            {
+                if (!fn.UseLocalPropertyPlacements)
+                    fn.SwitchLocalPropertyPlacements(true);
+                var all = fn.PropertyPlacements;
+                if (all != null)
+                    foreach (var pp in all)
+                    {
+                        if (pp == null) continue;
+                        try
+                        {
+                            if (pp.DisplayedProperty.AsInt != 20010) continue;
+                            pp.Location = new PointD(
+                                ox + 158 - fn.Location.X,
+                                oy + 230 - fn.Location.Y);
+                        }
+                        catch { }
+                    }
+            }
+            catch (Exception ex)
+            {
+                ResultUtil.Warn(warnings,
+                    "移动 PLCC 盒标识放置失败：" + ex.Message);
+            }
+            var entry = new JObject
+            {
+                ["catalogKey"] = "plc_box",
+                ["symbol"] = "PLCC",
+                ["library"] = "SPECIAL",
+                ["deviceTag"] = tag,
+                ["createdVia"] = createdVia,
+                ["logicalAreaStart"] = new JObject
+                    { ["x"] = start.X, ["y"] = start.Y },
+                ["logicalAreaEnd"] = new JObject
+                    { ["x"] = end.X, ["y"] = end.Y },
+                ["crossReferenceSuppressed"] = crossRefSuppressed,
+                ["isMainFunction"] = true,
+                ["function"] = EplanHelpers.FunctionInfoJson(fn)
+            };
+            try { entry["logicalAreaReadback"] = fn.GetLogicalArea().ToString(); }
+            catch (Exception ex)
+            { entry["logicalAreaReadbackError"] = ex.Message; }
+            try
+            {
+                var bb = fn.GetBoundingBox();
+                var arr = new JArray();
+                if (bb != null)
+                    foreach (var pt in bb)
+                        arr.Add(new JObject { ["x"] = pt.X, ["y"] = pt.Y });
+                entry["boundingBox"] = arr;
+            }
+            catch (Exception ex)
+            { entry["boundingBoxError"] = ex.Message; }
+            placed.Add(entry);
+            return fn;
+        }
+
         /// <summary>模板共用：页不存在自动建 Circuit 页；已有功能拒绝叠画。</summary>
         private static Page EnsureEmptyCircuitPage(Project project,
             string pageName, string title, JArray warnings)
@@ -1763,10 +2255,19 @@ namespace EplanMcp.Worker
         private static Function PlaceVfdBox(Project project, Page page,
             double ox, double oy, string tag, JArray placed, JArray warnings)
         {
+            return PlaceDeviceBox(project, page, ox, oy, tag, placed,
+                warnings, 64, 164, 124, 212, 68, 206, "vfd_box");
+        }
+
+        private static Function PlaceDeviceBox(Project project, Page page,
+            double ox, double oy, string tag, JArray placed, JArray warnings,
+            double x0, double y0, double x1, double y1,
+            double tagX, double tagY, string catalogKey)
+        {
             var variant = EplanHelpers.ResolveSymbolVariant(
                 project, "SPECIAL", "DC", 0, warnings);
-            var start = new PointD(ox + 64, oy + 164);
-            var end = new PointD(ox + 124, oy + 212);
+            var start = new PointD(ox + x0, oy + y0);
+            var end = new PointD(ox + x1, oy + y1);
             var fn = new Function();
             var createdVia = "Function.Create(Page,SymbolVariant,PointD,PointD)";
             try { fn.Create(page, variant, start, end); }
@@ -1811,8 +2312,8 @@ namespace EplanMcp.Worker
                         {
                             if (pp.DisplayedProperty.AsInt != 20010) continue;
                             pp.Location = new PointD(
-                                ox + 68 - fn.Location.X,
-                                oy + 206 - fn.Location.Y);
+                                ox + tagX - fn.Location.X,
+                                oy + tagY - fn.Location.Y);
                         }
                         catch { }
                     }
@@ -1824,7 +2325,7 @@ namespace EplanMcp.Worker
             }
             var entry = new JObject
             {
-                ["catalogKey"] = "vfd_box",
+                ["catalogKey"] = catalogKey,
                 ["symbol"] = "DC",
                 ["library"] = "SPECIAL",
                 ["deviceTag"] = tag,

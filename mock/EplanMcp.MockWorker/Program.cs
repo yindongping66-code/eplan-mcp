@@ -68,7 +68,7 @@ internal sealed class MockWorker
         "connection_generate", "connection_line_place", "connection_symbol_place", "renumber", "check_run", "report_update",
         "export_pdf", "export_bom", "action_execute",
         "symbol_catalog", "drawing_validate", "circuit_start_stop",
-        "circuit_forward_reverse", "circuit_star_delta", "circuit_vfd", "function_find",
+        "circuit_forward_reverse", "circuit_star_delta", "circuit_vfd", "circuit_plc_io", "circuit_power", "function_find",
         "page_remove", "function_remove", "function_move",
         "page_rename", "connection_designate"
     };
@@ -171,6 +171,8 @@ internal sealed class MockWorker
         "circuit_forward_reverse" => CircuitForwardReverse(p),
         "circuit_star_delta" => CircuitStarDelta(p),
         "circuit_vfd" => CircuitVfd(p),
+        "circuit_plc_io" => CircuitPlcIo(p),
+        "circuit_power" => CircuitPower(p),
         "function_find" => FunctionFind(p),
         "page_remove" => PageRemove(p),
         "function_remove" => FunctionRemove(p),
@@ -189,7 +191,7 @@ internal sealed class MockWorker
         ["mode"] = "mock",
         ["mock"] = true,
         ["product"] = "eplan-mcp",
-        ["version"] = "0.6.0",
+        ["version"] = "0.7.0",
         ["eplanVersion"] = "2022.0.3 (mock)",
         ["tools"] = Strings(Methods),
         ["policy"] = new JsonObject
@@ -205,7 +207,7 @@ internal sealed class MockWorker
         ["mock"] = true,
         ["mode"] = "mock",
         ["product"] = "eplan-mcp",
-        ["version"] = "0.6.0",
+        ["version"] = "0.7.0",
         ["protocolVersion"] = 1,
         ["eplanVersion"] = "2022.0.3 (mock)",
         ["tools"] = Strings(Methods),
@@ -1153,6 +1155,66 @@ internal sealed class MockWorker
             ("U","BP"),("V","BP"),("W","BP"),("-M1","M3"),("-PE","ERDE"),
             ("L","BP"),("-SB1","SOD"),("-SB2","SSD"),
             ("-U1","DCP"),("","CO"),("-U1","DCP"),("","CO"),("N","BP")
+        };
+        foreach (var (tag, sym) in parts)
+            page.Functions.Add(new MockFunction { DeviceTag=tag, SymbolName=sym,
+                Library = sym is "DC" or "DCP" or "BP" ? "SPECIAL" : "GB_symbol" });
+        return new JsonObject { ["mock"]=true, ["projectPath"]=project.ProjectPath,
+            ["page"]=PageJson(page), ["placedCount"]=parts.Length };
+    }
+
+    private JsonObject CircuitPlcIo(JsonObject p)
+    {
+        var project = RequireProject(p);
+        var pageName = GetString(p, "page_name", "pageName") ?? "+EAA/2";
+        var page = FindPage(project, pageName);
+        if (page is null)
+        {
+            page = new MockPage { Name = pageName, Description = "PLC IO 电路（mock）" };
+            project.Pages.Add(page);
+        }
+        if (page.Functions.Count > 0)
+            throw new MockError("VALIDATION_ERROR", $"页 {pageName} 已有功能，拒绝叠画（mock）。");
+        var parts = new[]
+        {
+            ("P24","BP"),("P24","BP"),
+            ("","TOUR"),("-SB1","SSD"),("-A1","PLCCPP"),
+            ("","TOUR"),("-SB2","SSD"),("-A1","PLCCPP"),
+            ("","TOUR"),("-SQ1","SSM"),("-A1","PLCCPP"),
+            ("","TOUR"),("-SQ2","SSM"),("-A1","PLCCPP"),
+            ("-A1","PLCCPP"),("P24","BP"),("-A1","PLCCPP"),("M","BP"),
+            ("-A1","PLCC"),("M","BP"),("M","BP"),
+            ("-A1","PLCCPP"),("-H1","H"),("","TOUL"),
+            ("-A1","PLCCPP"),("-H2","H"),("","TOUL"),
+            ("-A1","PLCCPP"),("-KM1","K"),("","TOUL"),
+            ("-A1","PLCCPP"),("-KM2","K"),("","TOUL")
+        };
+        foreach (var (tag, sym) in parts)
+            page.Functions.Add(new MockFunction { DeviceTag=tag, SymbolName=sym,
+                Library = sym is "PLCC" or "PLCCPP" or "BP" or "TOUR" or "TOUL" ? "SPECIAL" : "GB_symbol" });
+        return new JsonObject { ["mock"]=true, ["projectPath"]=project.ProjectPath,
+            ["page"]=PageJson(page), ["placedCount"]=parts.Length };
+    }
+
+
+    private JsonObject CircuitPower(JsonObject p)
+    {
+        var project = RequireProject(p);
+        var pageName = GetString(p, "page_name", "pageName") ?? "+EAA/2";
+        var page = FindPage(project, pageName);
+        if (page is null)
+        {
+            page = new MockPage { Name = pageName, Description = "24V 开关电源电路（mock）" };
+            project.Pages.Add(page);
+        }
+        if (page.Functions.Count > 0)
+            throw new MockError("VALIDATION_ERROR", $"页 {pageName} 已有功能，拒绝叠画（mock）。");
+        var parts = new[]
+        {
+            ("L","BP"),("N","BP"),("PE","BP"),("-QF1","FA2"),
+            ("-G1","DCP"),("-G1","DCP"),("-G1","DCP"),("-G1","DC"),
+            ("-G1","DCP"),("-G1","DCP"),("-G1","DCP"),
+            ("-QF2","FA1"),("P24","BP"),("M","BP"),("PE","BP"),("-PE","ERDE")
         };
         foreach (var (tag, sym) in parts)
             page.Functions.Add(new MockFunction { DeviceTag=tag, SymbolName=sym,
