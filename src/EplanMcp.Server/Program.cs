@@ -25,7 +25,7 @@ builder.Services
             Title = "EPLAN MCP",
             Version = EplanContract.ProductVersion,
             Description =
-                "EPLAN Electric P8 2022 MCP 网关（v0.4.0）：工程/页/宏/占位符/符号功能/端子/PLC盒/电缆/" +
+                "EPLAN Electric P8 2022 MCP 网关（v0.5.0）：工程/页/宏/占位符/符号功能/端子/PLC盒/电缆/" +
                 "连接生成/重编号/检查/报表/PDF与BOM导出/白名单Action。" +
                 "路径白名单、只读模式、写前自动备份、删除硬拒绝；mock 全程标注，绝不静默回退。"
         };

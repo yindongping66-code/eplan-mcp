@@ -134,7 +134,7 @@ def main():
             tool_names = [t["name"] for t in tools]
             print(f"tools/list count: {len(tools)}")
             print(f"tools: {', '.join(tool_names)}")
-            check("tools/list 数量 = 37", len(tools) == 37)
+            check("tools/list 数量 = 40", len(tools) == 40)
             check("tools/list 含 eplan_capabilities 与 eplan_action_execute",
                   "eplan_capabilities" in tool_names and "eplan_action_execute" in tool_names)
 
@@ -194,6 +194,19 @@ def main():
                 "device_tag": "-K1", "part_number": "Siemens.3RT2026-1BB40"})
             check("part_assign ok", part["ok"]
                   and part["result"]["function"]["partNumber"] == "Siemens.3RT2026-1BB40")
+
+            ps = client.call_tool("eplan_part_search", {"query": "MOCK"})
+            check("part_search ok", ps["ok"] and ps["result"]["count"] >= 2)
+            pc = client.call_tool("eplan_part_create", {
+                "parts_json": '[{"part_number":"MOCK.FR1-EXAMPLE","description":"mock thermal example"}]',
+                "confirm_selected_db": True})
+            check("part_create ok", pc["ok"]
+                  and len(pc["result"]["createdOrUpdated"]) == 1)
+            pi = client.call_tool("eplan_part_import", {
+                "file_path": os.path.join(tmp, "parts.edz"),
+                "confirm_selected_db": True})
+            check("part_import ok", pi["ok"]
+                  and pi["result"]["converter"] == "IXPartsImportExportEdz")
 
             checked = client.call_tool("eplan_check_run", {"project_path": project_path})
             print(f"check_run ok={checked['ok']} errorCount={checked['result']['errorCount']} "

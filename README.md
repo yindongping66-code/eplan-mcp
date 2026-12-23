@@ -1,4 +1,4 @@
-# EPLAN 自动画图 MCP（eplan-mcp）v0.4.0
+# EPLAN 自动画图 MCP（eplan-mcp）v0.5.0
 
 基于 EPLAN 官方 API（Electric P8 2022.0.3，API Extension 授权）控制 EPLAN 自动画图的
 **本地 stdio MCP Server**，供本机 agent（Claude Code / Codex 等支持 MCP 的 Host）直接使用：
@@ -33,6 +33,14 @@ irm https://raw.githubusercontent.com/yindongping66-code/eplan-mcp/main/install.
 
 手动构建/配置见下「本地使用」。
 
+> v0.5.0（40 工具）：新增部件库三工具 part_search/part_create/part_import
+> 与模板 parts_json 可选自动绑定。2026-12-23 真机验证部件绑定闭环：
+> part_search 在示例库（646 个部件）搜到真实部件号，起保停模板
+> parts_json 自动绑定 QF1/KM1/M1 三件 verified=true（KM1 绑主功能线圈），
+> validate partBinding bound 3/7，BOM 与部件汇总报表有真实数据行。
+> part_create/part_import 仅 Mock 验证、待真机验证；示例部件功能模板
+> 与图上功能数不匹配时 check_run 仍报 error，需真实部件库解决
+> （见 docs/部件库与示例部件表.md）。
 > v0.4.0（37 工具）：v0.3.0 全部功能（起保停/正反转/星三角模板）+
 > 受控删页/删功能、功能移动、页改名、线号编号、报表闭环与 Worker 重启，
 > 2026-12-23 全部真机沙盒验证。报表 generate 默认自动生成目录
@@ -124,7 +132,7 @@ dotnet build src\EplanMcp.Worker -c Release
 `EPLAN_MCP_WORKER` 不设时 Server 在自身同目录找 `EplanMcp.Worker.exe`。
 配好后先让 agent 调 `eplan_capabilities` 确认 `mode=real`、版本与白名单，再开始画图。
 
-## 工具（37 个，命名 eplan_*；v0.4.0 发布版）
+## 工具（40 个，命名 eplan_*；v0.5.0 发布版）
 
 风险：R0 只读；R1 可逆写（写前自动备份工程目录）；R2 结构写（同样备份）。
 
@@ -142,7 +150,10 @@ dotnet build src\EplanMcp.Worker -c Release
 | eplan_symbol_search | R0 | 枚举工程符号库符号 / 扫 .slk | ✅ 带 project_path 时枚举库内符号 |
 | eplan_function_place | R1 | 按符号名放置功能、设设备标识 | ✅ |
 | eplan_function_set_properties | R1 | 反射设功能属性，逐项报告；特殊键 device_tag/visible_name/ensure_display/contact_image | ✅ 标识显示干净化（-QF1 非 +-QF1）；contact_image=none 防页底堆叠 |
-| eplan_part_assign | R1 | 给功能分配部件号 | ✅ 写入后回读验证 partVerified；真实部件号须来自用户部件库 |
+| eplan_part_assign | R1 | 给功能分配部件号（优先绑主功能，变量缺省 1） | ✅ 写入后回读 PartNr/VariantNr 验证 partVerified；2026-12-23 真机绑定闭环验证；真实部件号须来自用户部件库 |
+| eplan_part_search | R0 | 搜索部件库（部件号/变量/描述/制造商/型号/订货号） | ✅ 2026-12-23 真机验证（示例库 646 件）；绑前确认部件号存在 |
+| eplan_part_create | R1 | 批量建部件（CSV 转 JSON） | 待真机验证；写选中库须 confirm |
+| eplan_part_import | R1 | 导入厂家 EDZ/XML 部件包 | 待真机验证；写选中库须 confirm |
 | eplan_terminal_create | R1 | 建端子排+端子 | ✅ 无符号名走目录已实测符号 X，不按关键词猜 |
 | eplan_plc_box_create | R1 | 建 PLC 盒（EPLAN 类名 PLC） | ✅ 无符号名走目录 PLC_CBOX |
 | eplan_cable_create | R1 | 建电缆定义 | ⚠️ 无已实测目录符号，必须显式传 symbol_name |
@@ -173,10 +184,12 @@ dotnet build src\EplanMcp.Worker -c Release
 
 ### 已知 gap（真机验证后）
 
-- **部件库**：依赖用户自有部件库；当前验证环境只有 EPLAN 示例部件库，
-  图纸设备未绑定真实部件号，BOM 不是可采购清单。`eplan_part_assign`
-  会回读校验部件引用，`eplan_drawing_validate` 可查未绑定部件，
-  但真实部件号必须来自用户部件库，本工具不编造。
+- **部件库**：绑定机制已真机闭环验证（示例库真实部件号绑定 QF1/KM1/M1，
+  BOM/部件汇总出数据）；但验证环境只有 EPLAN 示例部件库，示例部件
+  功能模板与图上功能数不匹配时 check_run 报 error，未绑设备与价格
+  仍使 BOM 不是可采购清单。真实部件号必须来自用户部件库
+  （part_create 批量建 / part_import 导入厂家 EDZ·XML，两者待真机验证），
+  本工具不编造选型。
 - **版本范围**：只真机验证 EPLAN Electric P8 2022.0.3 + GB_symbol/SPECIAL
   符号库；其他版本/符号库未经验证，`eplan_capabilities` 的 support
   矩阵会明确标注并在版本不一致时警告。

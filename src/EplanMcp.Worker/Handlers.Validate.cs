@@ -810,6 +810,74 @@ namespace EplanMcp.Worker
 
         // ---------- circuit_start_stop（起保停模板） ----------
 
+
+        /// <summary>
+        /// 模板可选自动绑部件：parts_json={"-QF1":"部件号",...}。
+        /// 部件号须已存在于当前部件库（先 part_search/part_create/
+        /// part_import），不存在时回读 partNumber 为空、verified=false
+        /// 并警告，不假装绑定成功。未传 parts_json 返回 null。
+        /// </summary>
+        private static JArray BindTemplateParts(Project project, Params p,
+            JArray warnings)
+        {
+            var raw = p.GetString("parts_json", "partsJson", "parts");
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            JObject map;
+            try { map = JObject.Parse(raw); }
+            catch (Exception ex)
+            {
+                throw WorkerException.Validation(
+                    "parts_json 不是 JSON 对象：" + ex.Message,
+                    new JObject { ["field"] = "parts_json" });
+            }
+            var arr = new JArray();
+            foreach (var kv in map)
+            {
+                var tag = kv.Key.Trim();
+                if (!tag.StartsWith("-")) tag = "-" + tag;
+                // 值可为 "部件号" 或 {"part_number":..,"variant":..}；
+                // 变量缺省 "1"（空变量 check_run 报变量未存储，实测）。
+                var nr = "";
+                var variant = "1";
+                if (kv.Value is JObject vo)
+                {
+                    nr = ((string)(vo["part_number"] ?? vo["partNumber"]) ?? "").Trim();
+                    variant = ((string)vo["variant"] ?? "1").Trim();
+                    if (variant.Length == 0) variant = "1";
+                }
+                else nr = ((string)kv.Value ?? "").Trim();
+                var o = new JObject
+                    { ["deviceTag"] = tag, ["partNumber"] = nr,
+                      ["variant"] = variant };
+                try
+                {
+                    var fn = EplanHelpers.FindMainFunction(project, tag);
+                    fn.AddArticleReference(nr, variant, 1, false);
+                    var refs = EplanHelpers.ArticleReferencesJson(fn);
+                    var verified = false;
+                    foreach (JObject r0 in refs)
+                        if (string.Equals((string)r0["partNumber"], nr,
+                                StringComparison.OrdinalIgnoreCase))
+                            verified = true;
+                    o["verified"] = verified;
+                    if (!verified)
+                        ResultUtil.Warn(warnings, "模板绑部件 " + tag
+                            + " -> " + nr + " 回读未确认：部件号可能"
+                            + "不存在于当前部件库，先 part_search 核对，"
+                            + "不要当作已绑定。");
+                }
+                catch (Exception ex)
+                {
+                    o["verified"] = false;
+                    o["error"] = ex.Message;
+                    ResultUtil.Warn(warnings, "模板绑部件 " + tag
+                        + " 失败：" + ex.Message);
+                }
+                arr.Add(o);
+            }
+            return arr;
+        }
+
         /// <summary>
         /// 一键生成干净起保停页：进电/出点红色箭头中断点 BP
         /// （L1/L2/L3 进、U/V/W 出、控制 L/N），
@@ -925,6 +993,8 @@ namespace EplanMcp.Worker
                 r["page"] = EplanHelpers.PageInfoJson(page);
                 r["placed"] = placed;
                 r["placedCount"] = placed.Count;
+                var partBindings = BindTemplateParts(project, p, warnings);
+                if (partBindings != null) r["partBindings"] = partBindings;
                 r["powerInfeed"] = "红色箭头中断点 BP（变体3向下）：主回路进电 "
                     + "L1/L2/L3、出线 U/V/W（FR 与电机之间），控制进电 L、"
                     + "线圈回 N；无端子排 -X1/-X2，线圈回路无保险符号";
@@ -1133,6 +1203,8 @@ namespace EplanMcp.Worker
                 r["page"] = EplanHelpers.PageInfoJson(page);
                 r["placed"] = placed;
                 r["placedCount"] = placed.Count;
+                var partBindings = BindTemplateParts(project, p, warnings);
+                if (partBindings != null) r["partBindings"] = partBindings;
                 r["powerInfeed"] = "红色箭头中断点 BP：主回路进电 L1/L2/L3、"
                     + "出线 U/V/W（FR 与电机之间），控制进电 L、回线 N；"
                     + "KM2 极序反排（L3/L2/L1）换相，上下母线汇流；"
@@ -1367,6 +1439,8 @@ namespace EplanMcp.Worker
                 r["page"] = EplanHelpers.PageInfoJson(page);
                 r["placed"] = placed;
                 r["placedCount"] = placed.Count;
+                var partBindings = BindTemplateParts(project, p, warnings);
+                if (partBindings != null) r["partBindings"] = partBindings;
                 r["powerInfeed"] = "红色箭头中断点 BP：主回路进电 L1/L2/L3，"
                     + "控制进电 L、回线 N；KM1 主+KM2 角(L1→W2/L2→U2/"
                     + "L3→V2)+KM3 星短接 U2/V2/W2，六端子电机 M2YD，"

@@ -7,7 +7,7 @@
     irm https://raw.githubusercontent.com/yindongping66-code/eplan-mcp/main/install.ps1 | iex
 
   脚本做的事（全部在本机，不需要管理员权限，幂等可重复运行）：
-    1. 优先从 GitHub Release 下载预编译包 eplan-mcp-v0.4.0-win-x64.zip
+    1. 优先从 GitHub Release 下载预编译包 eplan-mcp-v0.5.0-win-x64.zip
        （Server 自包含发布 + 预编译 Worker，不含任何 EPLAN 程序集）；
        若 Release 资产尚不可用，自动改为下载源码在本机构建
        （需要 .NET SDK，缺失时尝试用 winget 安装；Worker 引用本机 EPLAN 程序集构建）。
@@ -28,7 +28,7 @@
 [CmdletBinding()]
 param(
     [string]$InstallDir = $(if ($env:EPLAN_MCP_INSTALL_DIR) { $env:EPLAN_MCP_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'eplan-mcp' }),
-    [string]$Version = 'v0.4.0',
+    [string]$Version = 'v0.5.0',
     [switch]$SkipRegister
 )
 
@@ -39,8 +39,8 @@ $Repo = 'yindongping66-code/eplan-mcp'
 $AssetName = "eplan-mcp-$Version-win-x64.zip"
 $AssetUrl = "https://github.com/$Repo/releases/download/$Version/$AssetName"
 $SourceUrl = "https://codeload.github.com/$Repo/zip/refs/heads/main"
-# v0.4.0 预编译包 SHA256（下载后校验，不一致立即中止，不解压不安装）
-$ExpectedSha256 = 'eabc18d183dabf560a31d12ae1e5e9d2577ca08bb40900d5209548f63cc1e924'
+# v0.5.0 预编译包 SHA256（下载后校验，不一致立即中止，不解压不安装）
+$ExpectedSha256 = 'cb21b143c0a21aafdcb4ad0920c969a4b488a009054e4ad30d45fb569b229472'
 $AllowedRoots = 'C:\EPLAN_Projects'
 $MacroDirs = 'C:\Users\Public\EPLAN\Data\宏'
 
@@ -70,7 +70,7 @@ function Install-FromRelease([string]$DestDir) {
         Write-Step "下载预编译包 $AssetUrl"
         try { Invoke-WebRequest -Uri $AssetUrl -OutFile $zip -UseBasicParsing }
         catch { throw "[下载失败] 无法下载 $AssetUrl ：$($_.Exception.Message)。请检查网络/代理后重跑。" }
-        if ($Version -eq 'v0.4.0') {
+        if ($Version -eq 'v0.5.0') {
             $actual = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($actual -ne $ExpectedSha256) {
                 throw "[校验失败] 预编译包 SHA256 不一致。期望 $ExpectedSha256，实际 $actual。已中止，未解压未安装；请删除缓存后重跑，仍不一致请勿使用该包。"

@@ -64,7 +64,7 @@ internal sealed class MockWorker
         "capabilities", "project_create", "project_open_info", "project_list_pages",
         "page_create", "macro_search", "macro_insert_window", "macro_insert_page",
         "placeholder_set", "symbol_search", "function_place", "function_set_properties",
-        "part_assign", "terminal_create", "plc_box_create", "cable_create",
+        "part_assign", "part_search", "part_create", "part_import", "terminal_create", "plc_box_create", "cable_create",
         "connection_generate", "connection_line_place", "connection_symbol_place", "renumber", "check_run", "report_update",
         "export_pdf", "export_bom", "action_execute",
         "symbol_catalog", "drawing_validate", "circuit_start_stop",
@@ -150,6 +150,9 @@ internal sealed class MockWorker
         "function_place" => FunctionPlace(p),
         "function_set_properties" => FunctionSetProperties(p),
         "part_assign" => PartAssign(p),
+        "part_search" => PartSearch(p),
+        "part_create" => PartCreate(p),
+        "part_import" => PartImport(p),
         "terminal_create" => TerminalCreate(p),
         "plc_box_create" => SimpleDeviceCreate(p, "IEC_plc_box", "plcBox"),
         "cable_create" => SimpleDeviceCreate(p, "IEC_cable", "cable"),
@@ -185,7 +188,7 @@ internal sealed class MockWorker
         ["mode"] = "mock",
         ["mock"] = true,
         ["product"] = "eplan-mcp",
-        ["version"] = "0.4.0",
+        ["version"] = "0.5.0",
         ["eplanVersion"] = "2022.0.3 (mock)",
         ["tools"] = Strings(Methods),
         ["policy"] = new JsonObject
@@ -201,7 +204,7 @@ internal sealed class MockWorker
         ["mock"] = true,
         ["mode"] = "mock",
         ["product"] = "eplan-mcp",
-        ["version"] = "0.4.0",
+        ["version"] = "0.5.0",
         ["protocolVersion"] = 1,
         ["eplanVersion"] = "2022.0.3 (mock)",
         ["tools"] = Strings(Methods),
@@ -506,6 +509,66 @@ internal sealed class MockWorker
             ["projectPath"] = project.ProjectPath,
             ["pageName"] = page.Name,
             ["function"] = FunctionJson(function)
+        };
+    }
+
+
+    private readonly List<JsonObject> _mockParts = new()
+    {
+        new JsonObject { ["partNumber"] = "MOCK.QF1-EXAMPLE", ["variant"] = "", ["description"] = "mock breaker example" },
+        new JsonObject { ["partNumber"] = "MOCK.KM1-EXAMPLE", ["variant"] = "", ["description"] = "mock contactor example" }
+    };
+
+    private JsonObject PartSearch(JsonObject p)
+    {
+        var q = GetString(p, "query") ?? "";
+        var found = new JsonArray();
+        foreach (var part in _mockParts)
+            if (q.Length == 0 || part.ToJsonString().Contains(q, StringComparison.OrdinalIgnoreCase))
+                found.Add(part.DeepClone());
+        return new JsonObject
+        {
+            ["warnings"] = new JsonArray { "mock 部件库，结果为模拟。" },
+            ["database"] = "mock", ["query"] = q,
+            ["totalParts"] = _mockParts.Count, ["totalMatched"] = found.Count,
+            ["count"] = found.Count, ["truncated"] = false, ["parts"] = found
+        };
+    }
+
+    private JsonObject PartCreate(JsonObject p)
+    {
+        var raw = RequireString(p, "parts_json", "partsJson");
+        var rows = JsonNode.Parse(raw) as JsonArray
+            ?? throw new InvalidOperationException("parts_json 不是 JSON 数组。");
+        var created = new JsonArray();
+        foreach (var row in rows)
+        {
+            var nr = row?["part_number"]?.GetValue<string>() ?? "";
+            if (nr.Length == 0) continue;
+            var o = new JsonObject { ["partNumber"] = nr, ["variant"] = "", ["created"] = true };
+            _mockParts.Add(o.DeepClone().AsObject());
+            created.Add(o);
+        }
+        return new JsonObject
+        {
+            ["warnings"] = new JsonArray { "mock 建部件，结果为模拟。" },
+            ["database"] = "mock", ["createdOrUpdated"] = created,
+            ["skipped"] = new JsonArray()
+        };
+    }
+
+    private JsonObject PartImport(JsonObject p)
+    {
+        var file = RequireString(p, "file_path", "filePath");
+        return new JsonObject
+        {
+            ["warnings"] = new JsonArray { "mock 导入，结果为模拟。" },
+            ["database"] = "mock", ["filePath"] = file,
+            ["converter"] = file.EndsWith(".edz", StringComparison.OrdinalIgnoreCase)
+                ? "IXPartsImportExportEdz" : "XPamImportXml",
+            ["mode"] = GetString(p, "mode") ?? "append",
+            ["partCountBefore"] = _mockParts.Count,
+            ["partCountAfter"] = _mockParts.Count
         };
     }
 

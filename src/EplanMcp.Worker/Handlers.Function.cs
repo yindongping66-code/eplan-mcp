@@ -521,6 +521,8 @@ namespace EplanMcp.Worker
             var partNumber = p.RequireString("part_number",
                 "part_number", "partNumber", "article_number", "articleNumber", "part");
             var variant = p.GetString("variant", "part_variant", "partVariant") ?? "";
+            // 空变量会留下变量未存储的引用（check_run 提示，实测）；缺省变量 1。
+            if (string.IsNullOrWhiteSpace(variant)) variant = "1";
             var count = p.GetInt(1, "count", "quantity");
             if (count <= 0)
                 throw WorkerException.Validation("count 必须为正整数。",
@@ -533,7 +535,7 @@ namespace EplanMcp.Worker
 
             return session.WithProject(linkPath, project =>
             {
-                var fn = EplanHelpers.FindFunction(project, deviceTag);
+                var fn = EplanHelpers.FindMainFunction(project, deviceTag);
                 // AddArticleReference(String, String, UInt32, Boolean)；
                 // 返回值不依赖，写入后回读 ArticleReferences 验证。
                 fn.AddArticleReference(partNumber, variant, (uint)count, false);

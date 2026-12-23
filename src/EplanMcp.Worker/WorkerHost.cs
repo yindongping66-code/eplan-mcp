@@ -13,10 +13,10 @@ namespace EplanMcp.Worker
     public sealed class WorkerHost
     {
         public const string Product = "eplan-mcp";
-        public const string Version = "0.4.0";
+        public const string Version = "0.5.0";
         public const int ProtocolVersion = 1;
 
-        /// <summary>业务方法清单（共 36 个；worker_restart 为 Server 侧工具不转发）。</summary>
+        /// <summary>业务方法清单（共 39 个；worker_restart 为 Server 侧工具不转发）。</summary>
         public static readonly string[] MethodNames =
         {
             "capabilities",
@@ -25,7 +25,7 @@ namespace EplanMcp.Worker
             "macro_search", "macro_insert_window", "macro_insert_page",
             "placeholder_set",
             "symbol_search", "function_place", "function_set_properties",
-            "part_assign",
+            "part_assign", "part_search", "part_create", "part_import",
             "terminal_create", "plc_box_create", "cable_create",
             "connection_generate", "connection_line_place", "connection_symbol_place", "renumber", "check_run",
             "report_update",
@@ -93,6 +93,9 @@ namespace EplanMcp.Worker
                 case "function_place": return FunctionHandlers.FunctionPlace(_session, _policy, p);
                 case "function_set_properties": return FunctionHandlers.FunctionSetProperties(_session, _policy, p);
                 case "part_assign": return FunctionHandlers.PartAssign(_session, _policy, p);
+                case "part_search": return PartsHandlers.PartSearch(_session, _policy, p);
+                case "part_create": return PartsHandlers.PartCreate(_session, _policy, p);
+                case "part_import": return PartsHandlers.PartImport(_session, _policy, p);
                 case "terminal_create": return SpecialHandlers.TerminalCreate(_session, _policy, p);
                 case "plc_box_create": return SpecialHandlers.PlcBoxCreate(_session, _policy, p);
                 case "cable_create": return SpecialHandlers.CableCreate(_session, _policy, p);

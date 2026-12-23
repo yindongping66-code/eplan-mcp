@@ -33,7 +33,7 @@ namespace EplanMcp.Worker
         {
             "capabilities", "project_open_info", "project_list_pages",
             "macro_search", "symbol_search", "symbol_catalog",
-            "drawing_validate", "check_run", "function_find"
+            "drawing_validate", "check_run", "function_find", "part_search"
         };
 
         public static readonly string[] AllowedActionPrefixes =

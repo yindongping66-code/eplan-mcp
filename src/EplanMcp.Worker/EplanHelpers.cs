@@ -285,6 +285,36 @@ namespace EplanMcp.Worker
                 new JObject { ["deviceTag"] = deviceTag });
         }
 
+        /// <summary>
+        /// 按标识找主功能（部件绑定用）：同名多功能时优先
+        /// IsMainFunction=true（如 KM1 线圈 K，而非 SL 主触点；
+        /// 2026-12-23 实测绑 SL 报 S063074 未能添加部件）。
+        /// 无主功能标记时退回第一个匹配。
+        /// </summary>
+        public static Function FindMainFunction(Project project, string deviceTag)
+        {
+            var wanted = NormalizeTag(deviceTag);
+            Function fallback = null;
+            foreach (var page in project.Pages ?? new Page[0])
+            {
+                Function[] fns;
+                try { fns = page.Functions; } catch { continue; }
+                if (fns == null) continue;
+                foreach (var fn in fns)
+                {
+                    if (NormalizeTag(FunctionTag(fn, "FUNC_FULLDEVICETAG")) != wanted
+                        && NormalizeTag(FunctionTag(fn, "FUNC_IDENTDEVICETAG")) != wanted)
+                        continue;
+                    if (IsMainFunction(fn) == true) return fn;
+                    if (fallback == null) fallback = fn;
+                }
+            }
+            if (fallback != null) return fallback;
+            throw WorkerException.NotFound(
+                "工程中找不到设备标识为 " + deviceTag + " 的功能。",
+                new JObject { ["deviceTag"] = deviceTag });
+        }
+
         public static string FunctionTag(Function fn, string propertyName)
         {
             try
@@ -340,12 +370,17 @@ namespace EplanMcp.Worker
                 {
                     if (r == null) continue;
                     var o = new JObject();
-                    var part = ReflectUtil.GetPropString(r, "PartNumber")
+                    // ArticleReference 官方属性是 PartNr / VariantNr
+                    // （2026-12-23 真机实测：读 PartNumber/Variant 永远为空，
+                    // 部件其实已存储，check_run 提示可证）。
+                    var part = ReflectUtil.GetPropString(r, "PartNr")
+                               ?? ReflectUtil.GetPropString(r, "PartNumber")
                                ?? ReflectUtil.GetPropString(r, "ArticleNumber")
                                ?? ReflectUtil.GetPropString(r, "Name");
                     if (!string.IsNullOrWhiteSpace(part))
                         o["partNumber"] = part.Trim();
-                    var variant = ReflectUtil.GetPropString(r, "Variant");
+                    var variant = ReflectUtil.GetPropString(r, "VariantNr")
+                                  ?? ReflectUtil.GetPropString(r, "Variant");
                     if (!string.IsNullOrWhiteSpace(variant))
                         o["variant"] = variant.Trim();
                     var count = ReflectUtil.GetPropString(r, "Count")
