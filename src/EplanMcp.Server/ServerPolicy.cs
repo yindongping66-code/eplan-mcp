@@ -34,6 +34,8 @@ public sealed class ServerPolicy
     public int MaxQueue { get; private init; }
     public string AuditLogPath { get; private init; } = Path.Combine("logs", "audit.log");
     public int MaxInputKb { get; private init; }
+    /// <summary>每工程保留的写前备份份数（EPLAN_MCP_BACKUP_KEEP，默认 20，0=不限）。</summary>
+    public int BackupKeep { get; private init; }
 
     public long MaxInputBytes => (long)MaxInputKb * 1024;
     /// <summary>单条 Worker 请求行上限：文本输入上限 + 元数据余量。</summary>
@@ -58,7 +60,8 @@ public sealed class ServerPolicy
             TimeoutSec = EnvInt("EPLAN_MCP_TIMEOUT_SEC", 600, 1, 86_400),
             MaxQueue = EnvInt("EPLAN_MCP_MAX_QUEUE", 8, 0, 1024),
             AuditLogPath = string.IsNullOrEmpty(audit) ? Path.Combine("logs", "audit.log") : audit,
-            MaxInputKb = EnvInt("EPLAN_MCP_MAX_INPUT_KB", 1024, 1, 65_536)
+            MaxInputKb = EnvInt("EPLAN_MCP_MAX_INPUT_KB", 1024, 1, 65_536),
+            BackupKeep = EnvInt("EPLAN_MCP_BACKUP_KEEP", 20, 0, 10_000)
         };
     }
 
@@ -123,6 +126,8 @@ public sealed class ServerPolicy
         ["timeoutSec"] = TimeoutSec,
         ["maxQueue"] = MaxQueue,
         ["maxInputKb"] = MaxInputKb,
+        ["auditLogPath"] = AuditLogPath,
+        ["backupKeep"] = BackupKeep,
         ["transport"] = "stdio",
         ["deletePolicy"] = "hard-denied",
         ["backupPolicy"] = "write tools with project_path copy the project directory to <project>.backup-<yyyyMMddHHmmss> before forwarding; backup failure aborts",

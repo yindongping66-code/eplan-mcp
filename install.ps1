@@ -7,7 +7,7 @@
     irm https://raw.githubusercontent.com/yindongping66-code/eplan-mcp/main/install.ps1 | iex
 
   脚本做的事（全部在本机，不需要管理员权限，幂等可重复运行）：
-    1. 优先从 GitHub Release 下载预编译包 eplan-mcp-v0.1.0-win-x64.zip
+    1. 优先从 GitHub Release 下载预编译包 eplan-mcp-v0.2.0-win-x64.zip
        （Server 自包含发布 + 预编译 Worker，不含任何 EPLAN 程序集）；
        若 Release 资产尚不可用，自动改为下载源码在本机构建
        （需要 .NET SDK，缺失时尝试用 winget 安装；Worker 引用本机 EPLAN 程序集构建）。
@@ -28,7 +28,7 @@
 [CmdletBinding()]
 param(
     [string]$InstallDir = $(if ($env:EPLAN_MCP_INSTALL_DIR) { $env:EPLAN_MCP_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'eplan-mcp' }),
-    [string]$Version = 'v0.1.0',
+    [string]$Version = 'v0.2.0',
     [switch]$SkipRegister
 )
 
@@ -39,6 +39,8 @@ $Repo = 'yindongping66-code/eplan-mcp'
 $AssetName = "eplan-mcp-$Version-win-x64.zip"
 $AssetUrl = "https://github.com/$Repo/releases/download/$Version/$AssetName"
 $SourceUrl = "https://codeload.github.com/$Repo/zip/refs/heads/main"
+# v0.2.0 预编译包 SHA256（下载后校验，不一致立即中止，不解压不安装）
+$ExpectedSha256 = '70c183eed06552e55310de5d2bef516f8d3b1b30482c070b4ab4c35960f4841d'
 $AllowedRoots = 'C:\EPLAN_Projects'
 $MacroDirs = 'C:\Users\Public\EPLAN\Data\宏'
 
@@ -66,7 +68,15 @@ function Install-FromRelease([string]$DestDir) {
     try {
         $zip = Join-Path $tmp $AssetName
         Write-Step "下载预编译包 $AssetUrl"
-        Invoke-WebRequest -Uri $AssetUrl -OutFile $zip -UseBasicParsing
+        try { Invoke-WebRequest -Uri $AssetUrl -OutFile $zip -UseBasicParsing }
+        catch { throw "[下载失败] 无法下载 $AssetUrl ：$($_.Exception.Message)。请检查网络/代理后重跑。" }
+        if ($Version -eq 'v0.2.0') {
+            $actual = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $ExpectedSha256) {
+                throw "[校验失败] 预编译包 SHA256 不一致。期望 $ExpectedSha256，实际 $actual。已中止，未解压未安装；请删除缓存后重跑，仍不一致请勿使用该包。"
+            }
+            Write-Step "SHA256 校验通过: $actual"
+        }
         Write-Step "解压到 $DestDir"
         Expand-Archive -Path $zip -DestinationPath $tmp -Force
         $src = Join-Path $tmp 'eplan-mcp'
@@ -76,7 +86,8 @@ function Install-FromRelease([string]$DestDir) {
         return $true
     }
     catch {
-        Write-Warn2 "Release 预编译包下载失败（$($_.Exception.Message)），改为源码构建。"
+        if ($_.Exception.Message -like '[校验失败]*') { throw }
+        Write-Warn2 "[下载失败] Release 预编译包不可用（$($_.Exception.Message)），改为源码构建。"
         return $false
     }
     finally {
@@ -108,7 +119,7 @@ function Install-FromSource([string]$DestDir, [string]$EplanBin) {
         throw '源码构建需要 .NET SDK，且自动安装失败。请到 https://dotnet.microsoft.com/download 安装 .NET 10 SDK 后重跑本脚本。'
     }
     if (-not $EplanBin) {
-        throw '源码构建 Worker 需要本机 EPLAN 程序集，但未检测到 EPLAN Electric P8 安装。请先安装 EPLAN（含 API Extension 授权）后重跑。'
+        throw '[无EPLAN] 源码构建 Worker 需要本机 EPLAN 程序集，但未检测到 EPLAN Electric P8 安装。请先安装 EPLAN（含 API Extension 授权）后重跑。'
     }
     $tmp = Join-Path $env:TEMP ("eplan-mcp-src-" + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $tmp -Force | Out-Null
@@ -146,7 +157,7 @@ $eplanBin = Find-EplanBin
 if ($eplanBin) {
     Write-Step "检测到 EPLAN 程序集目录: $eplanBin"
 } else {
-    Write-Warn2 '未检测到 EPLAN Electric P8 安装。安装会继续，但运行需要 EPLAN 2022.0.3 + API Extension 授权；装好 EPLAN 后无需重装本包。'
+    Write-Warn2 '[无EPLAN] 未检测到 EPLAN Electric P8 安装。安装会继续，但运行需要 EPLAN 2022.0.3 + API Extension 授权；装好 EPLAN 后无需重装本包。若已装 EPLAN 仍报此项，检查 Platform 目录。'
 }
 
 $ok = Install-FromRelease $InstallDir
@@ -198,7 +209,7 @@ if (-not $SkipRegister) {
             -e "EPLAN_MCP_AUDIT_LOG=$auditLog" `
             -- $serverExe
         if ($LASTEXITCODE -eq 0) { $registered = $true }
-        else { Write-Warn2 'claude mcp add 失败，请按下方 JSON 手动配置。' }
+        else { Write-Warn2 '[注册失败] claude mcp add 失败，请按下方 JSON 手动配置（安装本身已完成）。' }
     }
     $codexConfig = Join-Path $env:USERPROFILE '.codex\config.toml'
     if (Test-Path $codexConfig) {
@@ -239,5 +250,5 @@ if (-not $registered) {
 }
 Write-Host ''
 Write-Host '验证：重启本地 agent，让它调用 eplan_capabilities，'
-Write-Host '应返回 mode=real、EPLAN 版本与白名单；若报授权/Init 错误，检查 EPLAN API Extension 授权。'
+Write-Host '应返回 mode=real、EPLAN 版本与白名单；若报授权/Init 错误，属 [无API授权]，检查 EPLAN API Extension 授权。'
 Write-Host "卸载：删除 $InstallDir 目录，并从 agent 配置删除 eplan 一节。"

@@ -32,7 +32,8 @@ namespace EplanMcp.Worker
         private static readonly HashSet<string> ReadOnlyMethods = new HashSet<string>(StringComparer.Ordinal)
         {
             "capabilities", "project_open_info", "project_list_pages",
-            "macro_search", "symbol_search"
+            "macro_search", "symbol_search", "symbol_catalog",
+            "drawing_validate", "check_run", "function_find"
         };
 
         public static readonly string[] AllowedActionPrefixes =

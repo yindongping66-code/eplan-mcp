@@ -12,15 +12,15 @@ namespace EplanMcp.Worker
     /// 特殊功能：terminal_create / plc_box_create / cable_create
     /// （Eplan.EplApi.DataModel.EObjects）。
     ///
-    /// 符号不编造：symbol_name 未传时在工程符号库里按关键词
-    /// （Terminal/PLC/Cable）反射枚举找第一个并在 warnings 注明所选；
-    /// 找不到返回 VALIDATION_ERROR 要求传 symbol_name（+library）。
-    /// Create 的实例/静态形态未逐一查证，用反射按参数匹配调用。
+    /// 符号不编造、不按关键词猜：symbol_name 未传时走符号目录
+    /// 已实测条目（端子 X / PLC 连接点 PLC_CBOX，均为 GB_symbol）；
+    /// 电缆无已实测目录符号，必须显式传 symbol_name（+library），
+    /// 否则 VALIDATION_ERROR。Create 用反射按参数匹配调用。
     /// </summary>
     public static class SpecialHandlers
     {
         private static SymbolVariant ResolveSpecialSymbol(
-            Project project, Params p, string keyword, JArray warnings,
+            Project project, Params p, string catalogKey, JArray warnings,
             out string usedSymbol, out string usedLibrary)
         {
             var symbolName = p.GetString("symbol_name", "symbolName", "symbol");
@@ -30,36 +30,32 @@ namespace EplanMcp.Worker
             {
                 usedSymbol = symbolName.Trim();
                 usedLibrary = library;
+                if (SymbolCatalog.VerifiedFor(library, usedSymbol) == null)
+                    ResultUtil.Warn(warnings,
+                        "符号 " + (library ?? "(未指定库)") + "/" + usedSymbol
+                        + " 不在已实测符号目录内，语义未经实测，请先沙盒验证。");
                 return EplanHelpers.ResolveSymbolVariant(
                     project, library, usedSymbol, variantIndex, warnings);
             }
-            // 未传符号：枚举工程符号库按关键词找。
-            var libraries = new System.Collections.Generic.List<string>();
-            if (!string.IsNullOrWhiteSpace(library)) libraries.Add(library.Trim());
-            else libraries.AddRange(
-                EplanHelpers.EnumerateProjectSymbolLibraries(project, warnings));
-            foreach (var libName in libraries)
-            {
-                string error;
-                var names = EplanHelpers.ListLibrarySymbols(
-                    project, libName, keyword, 1, out error);
-                if (names != null && names.Count > 0)
-                {
-                    usedSymbol = names[0];
-                    usedLibrary = libName;
-                    ResultUtil.Warn(warnings,
-                        "未传 symbol_name，自动选用含 \"" + keyword + "\" 的符号："
-                        + libName + " / " + usedSymbol + "，请核对是否符合预期。");
-                    return EplanHelpers.ResolveSymbolVariant(
-                        project, libName, usedSymbol, variantIndex, warnings);
-                }
-            }
-            throw WorkerException.Validation(
-                "需要传 symbol_name（可选 library）指定符号："
-                + "自动枚举未找到含 \"" + keyword + "\" 的符号"
-                + "（工程符号库枚举未查证，可能需要显式 library）。"
-                + "可先用 symbol_search 查看可用符号。",
-                new JObject { ["field"] = "symbol_name", ["keyword"] = keyword });
+            // 未传符号：走符号目录已实测条目，不按关键词猜。
+            var catalogSymbol = catalogKey == null
+                ? null : SymbolCatalog.SymbolFor(catalogKey);
+            if (catalogSymbol == null)
+                throw WorkerException.Validation(
+                    "需要传 symbol_name（可选 library）指定符号："
+                    + "该类型无已实测目录符号，不按关键词猜选。"
+                    + "可先用 eplan_symbol_catalog / eplan_symbol_search 查看，"
+                    + "沙盒验证后再传 symbol_name。",
+                    new JObject { ["field"] = "symbol_name" });
+            usedSymbol = catalogSymbol;
+            usedLibrary = string.IsNullOrWhiteSpace(library)
+                ? SymbolCatalog.LibraryFor(catalogKey) : library.Trim();
+            ResultUtil.Warn(warnings,
+                "未传 symbol_name，使用符号目录已实测条目："
+                + usedLibrary + " / " + usedSymbol
+                + "（目录键 " + catalogKey + "），请核对是否符合预期。");
+            return EplanHelpers.ResolveSymbolVariant(
+                project, usedLibrary, usedSymbol, variantIndex, warnings);
         }
 
         /// <summary>反射调用 Create（兼容实例/静态形态，按参数类型匹配）。</summary>
@@ -137,7 +133,7 @@ namespace EplanMcp.Worker
             {
                 var page = EplanHelpers.FindPage(project, pageName);
                 string usedSymbol, usedLibrary;
-                var variant = ResolveSpecialSymbol(project, p, "Terminal", warnings,
+                var variant = ResolveSpecialSymbol(project, p, "terminal", warnings,
                     out usedSymbol, out usedLibrary);
 
                 // 找/建端子排：遍历 page.TerminalStrips（反射，成员未查证）按名匹配。
@@ -235,7 +231,7 @@ namespace EplanMcp.Worker
             return session.WithProject(linkPath, project =>
             {
                 string usedSymbol, usedLibrary;
-                var variant = ResolveSpecialSymbol(project, p, "PLC", warnings,
+                var variant = ResolveSpecialSymbol(project, p, "plc_connection", warnings,
                     out usedSymbol, out usedLibrary);
                 var plc = new PLC();
                 Page page = null;
@@ -264,7 +260,7 @@ namespace EplanMcp.Worker
                 r["library"] = usedLibrary;
                 r["location"] = new JObject { ["x"] = x, ["y"] = y };
                 ResultUtil.Warn(warnings,
-                    "PLC 盒子/卡的完整结构（机架、插槽、IO 点）v0.1 只建 PLC 功能本身，"
+                    "PLC 盒子/卡的完整结构（机架、插槽、IO 点）本版只建 PLC 功能本身，"
                     + "其余需后续版本或人工补齐。");
                 return r;
             }, "plc_box_create");
@@ -287,7 +283,7 @@ namespace EplanMcp.Worker
             {
                 var page = EplanHelpers.FindPage(project, pageName);
                 string usedSymbol, usedLibrary;
-                var variant = ResolveSpecialSymbol(project, p, "Cable", warnings,
+                var variant = ResolveSpecialSymbol(project, p, null, warnings,
                     out usedSymbol, out usedLibrary);
                 var cable = new Cable();
                 // Cable.Create(Page, SymbolVariant, PointD, PointD)

@@ -220,3 +220,14 @@
     `ActionCallingContext` 在 `Eplan.EplApi.ApplicationFramework`
     （程序集 `Eplan.EplApi.AFu.dll`）。若 PC 编译报 CS0234/CS0246，
     先核对这四处 using。
+
+
+## 补正（2026-12-22 DLL 元数据实测）
+
+- 授权模块枚举有官方 API：`Eplan.EplApi.ApplicationFramework.License.GetLicenseModules(ref Dictionary<LicenseOptions,bool>)`，此前"无枚举 API"结论作废，capabilities 已实现。
+- check_run 消息回读：`Check.VerifyProject` 后 `Eplan.EplApi.EServices.PrjMessagesCollection` 枚举 ProjectMessage。
+- export_bom：`PartsService.ExportPartsList(Project, path, Format)`，Format 仅 XML/CSV；传空 converter 必抛 InvalidConverter。
+- placeholder：`Graphics.PlaceHolder.SetValue(record, var, MultiLangString)` + `ApplyRecord(record)`。
+- 端子编号：`Renumber.Terminals(Project, ...)` 16 参版；空 scheme 语义未明文。
+- 触点映像：`Function.ContactImageType` None/InPath/OnComponent；InPath 在页底路径内堆叠。
+- 符号语义：主触点 SL、按钮 SSD/SOD、热继 FT3、断路器 FA3（见 eplan_symbol_catalog）。

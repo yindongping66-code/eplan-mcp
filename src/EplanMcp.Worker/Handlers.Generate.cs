@@ -8,6 +8,7 @@ using Eplan.EplApi.DataModel;
 using Eplan.EplApi.DataModel.Graphics;
 using Eplan.EplApi.HEServices;
 using Eplan.EplApi.ApplicationFramework;
+using Eplan.EplApi.EServices;
 
 namespace EplanMcp.Worker
 {
@@ -130,10 +131,160 @@ namespace EplanMcp.Worker
                 r["layer"] = layerName;
                 r["projectLayers"] = layerNames;
                 ResultUtil.Warn(warnings,
-                    "连接线为图形线段：逻辑连接需端点与元件连接点水平/垂直对齐，"
-                    + "且图层应为工程的自动连接线图层；画后请跑 connection_generate 并核对。");
+                    "连接线为图形线段，不生成逻辑连接；真逻辑分支请用 "
+                    + "connection_symbol_place 放 SPECIAL 连接符号（TLRU/TOUR 等）"
+                    + "后跑 connection_generate。");
                 return r;
             }, "connection_line_place");
+        }
+
+
+        // ---------- connection_symbol_place ----------
+
+        /// <summary>
+        /// 放置连接符号（SPECIAL 库 T 节点/转角，如 TLRU/TOUR）做
+        /// 真逻辑分支。连接符号不是 Function：function_place 的
+        /// new Function().Create 对其报 S063085。正确路径是
+        /// SymbolReference.Create(Page, SymbolVariant)（官方 API +
+        /// 2022 DLL 元数据查证），失败且页上无新增放置时再试
+        /// SymbolVariant.Create(Page)。放后跑 connection_generate，
+        /// 连接点对齐时生成红线逻辑连接。
+        /// </summary>
+        public static JObject ConnectionSymbolPlace(EplanSession session, Policy policy, Params p)
+        {
+            var warnings = new JArray();
+            var linkPath = ProjectHandlers.RequireProjectPath(policy, p);
+            var pageName = p.RequireString("page_name", "page_name", "pageName", "page");
+            var symbolName = p.RequireString("symbol_name",
+                "symbol_name", "symbolName", "symbol");
+            var library = p.GetString("library", "symbol_library", "library_name", "libraryName")
+                          ?? "SPECIAL";
+            var variantIndex = p.GetInt(0, "variant", "variant_index", "variantIndex");
+            var x = p.GetDouble(0, "x", "position_x", "positionX");
+            var y = p.GetDouble(0, "y", "position_y", "positionY");
+
+            return session.WithProject(linkPath, project =>
+            {
+                var page = EplanHelpers.FindPage(project, pageName);
+                var variant = EplanHelpers.ResolveSymbolVariant(
+                    project, library, symbolName, variantIndex, warnings);
+                var before = EplanHelpers.PlacementCount(page);
+                var attempts = new JArray();
+                SymbolReference created = null;
+                string createdVia = null;
+
+                try
+                {
+                    created = SymbolReference.Create(variant, page);
+                    createdVia = "SymbolReference.Create(SymbolVariant,Page) static";
+                }
+                catch (Exception ex)
+                {
+                    attempts.Add(new JObject
+                    {
+                        ["via"] = "SymbolReference.Create(SymbolVariant,Page) static",
+                        ["error"] = ex.Message
+                    });
+                }
+                if (created == null && EplanHelpers.PlacementCount(page) == before)
+                {
+                    try
+                    {
+                        var sr = new SymbolReference();
+                        sr.Create(page, variant);
+                        created = sr;
+                        createdVia = "SymbolReference.Create(Page,SymbolVariant)";
+                    }
+                    catch (Exception ex)
+                    {
+                        attempts.Add(new JObject
+                        {
+                            ["via"] = "SymbolReference.Create(Page,SymbolVariant)",
+                            ["error"] = ex.Message
+                        });
+                    }
+                }
+                if (created == null && EplanHelpers.PlacementCount(page) == before)
+                {
+                    try
+                    {
+                        created = variant.Create(page);
+                        createdVia = "SymbolVariant.Create(Page)";
+                    }
+                    catch (Exception ex)
+                    {
+                        attempts.Add(new JObject
+                        {
+                            ["via"] = "SymbolVariant.Create(Page)",
+                            ["error"] = ex.Message
+                        });
+                    }
+                }
+                if (created == null)
+                    throw WorkerException.EplanUnavailable(
+                        "连接符号 " + symbolName + "（库 " + library
+                        + "）放置失败，两种 SymbolReference 路径均报错，见 details.attempts。",
+                        new JObject { ["attempts"] = attempts, ["symbolName"] = symbolName });
+
+                created.Location = new PointD(x, y);
+                var r = ResultUtil.NewResult(warnings);
+                r["projectPath"] = linkPath;
+                r["page"] = EplanHelpers.PageInfoJson(page);
+                r["symbolName"] = symbolName;
+                r["library"] = library;
+                r["variant"] = variantIndex;
+                r["location"] = new JObject { ["x"] = x, ["y"] = y };
+                r["createdVia"] = createdVia;
+                r["createdType"] = created.GetType().FullName;
+                // 符号类型诊断：连接符号应为 TNode*/Routing；
+                // 若为 Function 说明传错符号（静态工厂会派发成 Function）。
+                try
+                {
+                    if (variant.Parent != null)
+                    {
+                        r["symbolType"] = variant.Parent.Type.ToString();
+                        if (r["symbolType"].ToString() == "Function")
+                            ResultUtil.Warn(warnings,
+                                "符号 " + symbolName + " 类型为 Function，不是连接符号；"
+                                + "已按 SymbolReference 路径放置，请核对符号名。");
+                    }
+                }
+                catch { }
+                try { r["isPlaced"] = created.IsPlaced; } catch { }
+                // 连接点回读：核对引脚坐标/方向与相邻连接点对齐。
+                try
+                {
+                    var pins = new JArray();
+                    var points = created.GraphicalConnectionPoints;
+                    if (points != null)
+                        foreach (var pin in points)
+                        {
+                            if (pin == null) continue;
+                            var pinObj = new JObject();
+                            try { pinObj["index"] = pin.Index; } catch { }
+                            try
+                            {
+                                pinObj["x"] = pin.Location.X;
+                                pinObj["y"] = pin.Location.Y;
+                            }
+                            catch { }
+                            try { pinObj["direction"] = pin.Direction.ToString(); } catch { }
+                            pins.Add(pinObj);
+                        }
+                    r["connectionPoints"] = pins;
+                }
+                catch (Exception ex)
+                {
+                    ResultUtil.Warn(warnings, "回读连接符号连接点失败：" + ex.Message);
+                }
+                r["placementCountBefore"] = before;
+                r["placementCountAfter"] = EplanHelpers.PlacementCount(page);
+                if (attempts.Count > 0) r["failedAttempts"] = attempts;
+                ResultUtil.Warn(warnings,
+                    "连接符号已放置；逻辑连接需其连接点与相邻元件连接点对齐，"
+                    + "请跑 connection_generate 并核对红线/连接清单。");
+                return r;
+            }, "connection_symbol_place");
         }
 
         // ---------- report_update ----------
@@ -164,31 +315,72 @@ namespace EplanMcp.Worker
             var warnings = new JArray();
             var linkPath = ProjectHandlers.RequireProjectPath(policy, p);
             var scheme = p.GetString("scheme", "scheme_name", "schemeName", "check_scheme");
+            var limit = p.GetInt(200, "limit");
+            if (limit <= 0) limit = 200;
             return session.WithProject(linkPath, project =>
             {
                 var check = new Check();
-                object ret;
+                if (!string.IsNullOrWhiteSpace(scheme))
+                    check.VerifyProject(project, scheme.Trim());
+                else
+                    check.VerifyProject(project);
+                // 消息回读：PrjMessagesCollection 反映上次检查运行消息
+                // （官方示例路径，2022 DLL 签名实测）。
+                var messages = new JArray();
+                var counts = new JObject
+                { ["error"] = 0, ["warning"] = 0, ["hint"] = 0, ["unknown"] = 0 };
+                var total = 0;
                 try
                 {
-                    // VerifyProject(project) 或 (project, scheme)：反射选重载。
-                    if (!string.IsNullOrWhiteSpace(scheme))
-                        ret = ReflectUtil.Invoke(check, "VerifyProject", project, scheme.Trim());
-                    else
-                        ret = ReflectUtil.Invoke(check, "VerifyProject", project);
+                    var col = new PrjMessagesCollection(project);
+                    var it = col.GetPrjMsgEnumerator();
+                    while (it.MoveNext())
+                    {
+                        var msg = it.CurrentProjectMessage as ProjectMessage;
+                        if (msg == null) continue;
+                        total++;
+                        var cat = "unknown";
+                        try
+                        {
+                            var c = msg.GetCategory().ToString();
+                            cat = c == "Error" ? "error"
+                                : c == "Warning" ? "warning"
+                                : c == "Hint" ? "hint" : "unknown";
+                        }
+                        catch { }
+                        counts[cat] = (int)counts[cat] + 1;
+                        if (messages.Count < limit)
+                        {
+                            var o = new JObject { ["category"] = cat };
+                            try { o["group"] = msg.GetGroup().ToString(); } catch { }
+                            try { o["id"] = msg.GetId(); } catch { }
+                            try { o["text"] = msg.GetText(); } catch { }
+                            try { o["done"] = msg.GetDone(); } catch { }
+                            try
+                            {
+                                var obj = msg.GetObject1();
+                                if (obj != null) o["object"] = obj.ToString();
+                            }
+                            catch { }
+                            messages.Add(o);
+                        }
+                    }
                 }
-                catch (MissingMethodException)
+                catch (Exception ex)
                 {
-                    throw WorkerException.NotImplemented(
-                        "Check.VerifyProject 重载反射未找到（签名未查证），check_run 暂不可用。",
-                        new JObject { ["gap"] = "VerifyProject overload not found" });
+                    ResultUtil.Warn(warnings, "回读检查消息失败：" + ex.Message);
                 }
                 var r = ResultUtil.NewResult(warnings);
                 r["projectPath"] = linkPath;
                 r["scheme"] = scheme;
-                r["verifyReturn"] = ret == null ? null : ret.ToString();
+                r["messageCount"] = total;
+                r["counts"] = counts;
+                r["messages"] = messages;
+                if (total > messages.Count)
+                    ResultUtil.Warn(warnings,
+                        "消息共 " + total + " 条，仅返回前 " + messages.Count + " 条（limit）。");
                 ResultUtil.Warn(warnings,
-                    "检查消息写入 EPLAN 消息管理，v0.1 未回读消息清单（回读 API 未查证）；"
-                    + "请在 EPLAN 中查看检查结果。");
+                    "消息集合反映上次检查运行（含历史在线消息），未清空消息管理。");
                 return r;
             }, "check_run");
         }
@@ -218,16 +410,16 @@ namespace EplanMcp.Worker
                 var renumber = Activator.CreateInstance(renumberType);
 
                 if (scope == "devices")
-                    return RenumberDevices(project, renumberType, renumber, linkPath, warnings);
+                    return RenumberDevices(project, renumberType, renumber, linkPath, warnings, p);
                 if (scope == "pages")
-                    return RenumberPages(project, renumberType, renumber, linkPath, warnings);
-                return RenumberTerminals(project, renumberType, renumber, linkPath, warnings);
+                    return RenumberPages(project, renumberType, renumber, linkPath, warnings, p);
+                return RenumberTerminals(project, renumberType, renumber, linkPath, warnings, p);
             }, "renumber");
         }
 
         private static JObject RenumberDevices(
             Project project, Type renumberType, object renumber,
-            string linkPath, JArray warnings)
+            string linkPath, JArray warnings, Params p)
         {
             var functions = new List<Function>();
             foreach (var page in project.Pages ?? new Page[0])
@@ -254,21 +446,32 @@ namespace EplanMcp.Worker
                     "Renumber.DeviceTags(5 参) 反射未找到，devices 重编号暂不可用；"
                     + "可用 action_execute 的 renumber Action 代替。",
                     new JObject { ["gap"] = "DeviceTags method not found" });
-            var args = BuildRenumberArgs(method, functions.ToArray(), warnings);
+            // DeviceTags(Function[], int kind, string scheme, int start, int increment)
+            // kind 位标志 Enums.DeviceTags: PostNumerate=1/OmitNumeratedBySPS=2/NumerateCables=4。
+            var scheme = p.GetString("scheme", "scheme_name", "schemeName") ?? "";
+            var args = new object[]
+            {
+                functions.ToArray(),
+                p.GetInt(1, "kind", "device_tag_kind"),
+                scheme,
+                p.GetInt(1, "start", "start_value", "startValue"),
+                p.GetInt(1, "increment", "step")
+            };
             InvokeRenumber(renumber, method, args, "Renumber.DeviceTags");
             var r = ResultUtil.NewResult(warnings);
             r["projectPath"] = linkPath;
             r["scope"] = "devices";
             r["functionCount"] = functions.Count;
+            r["scheme"] = scheme;
             ResultUtil.Warn(warnings,
-                "DeviceTags 枚举/整数参数含义未查证：枚举取第一个值、字符串传空、整数传 0，"
-                + "重编号规则（起始值/步长/保留手动标识等）请实机核对。");
+                "scheme 为空时是否等同默认/上次方案官方未明文，"
+                + "若抛 InvalidScheme 请传工程已有编号方案名。");
             return r;
         }
 
         private static JObject RenumberPages(
             Project project, Type renumberType, object renumber,
-            string linkPath, JArray warnings)
+            string linkPath, JArray warnings, Params p)
         {
             // Renumber.Pages 签名集合类型未查证：反射找方法，
             // 参数形态能明确匹配（页数组/集合在首参）才调用，否则 NOT_IMPLEMENTED。
@@ -295,45 +498,97 @@ namespace EplanMcp.Worker
                         ["gap"] = "Renumber.Pages signature unverified",
                         ["signature"] = DescribeSignature(method)
                     });
-            var args = BuildRenumberArgs(method, pages, warnings);
+            var ps2 = method.GetParameters();
+            var args = new object[ps2.Length];
+            args[0] = pages;
+            for (var i = 1; i < ps2.Length; i++)
+            {
+                var t = ps2[i].ParameterType;
+                if (t == typeof(bool)) args[i] = false;
+                else if (t == typeof(int))
+                    args[i] = ps2[i].Name.ToLowerInvariant().Contains("start")
+                        ? p.GetInt(1, "start", "start_value", "startValue")
+                        : p.GetInt(1, "increment", "step");
+                else if (t.IsEnum) args[i] = Enum.GetValues(t).GetValue(0);
+                else if (t.IsValueType) args[i] = Activator.CreateInstance(t);
+            }
             InvokeRenumber(renumber, method, args, "Renumber.Pages");
             var r = ResultUtil.NewResult(warnings);
             r["projectPath"] = linkPath;
             r["scope"] = "pages";
             r["pageCount"] = pages.Length;
             ResultUtil.Warn(warnings,
-                "Renumber.Pages 其余参数含义未查证，按枚举首值/空串/0 填充，请实机核对。");
+                "Pages 参数：structureOriented/keepInterval/keepText=false，"
+                + "SubPages=Retain，start/increment 可传参覆盖。");
             return r;
         }
 
         private static JObject RenumberTerminals(
             Project project, Type renumberType, object renumber,
-            string linkPath, JArray warnings)
+            string linkPath, JArray warnings, Params p)
         {
+            // Renumber.Terminals(Project, TerminalsSequence,
+            //   TerminalsPotential x3, MultipleTerminals,
+            //   TerminalsWithAlphabeticalCharacters, string scheme,
+            //   int start, int increment, string prefix, string suffix,
+            //   bool onlyMarked, bool alsoByPlc, bool permitSort, bool fillGaps)
+            // 16 参 Project 版（2022 DLL 签名实测）。枚举按名反射构造，
+            // 避免强引用嵌套枚举类型名拼写风险。
             MethodInfo method = null;
             foreach (var m in renumberType.GetMethods(
                 BindingFlags.Public | BindingFlags.Instance))
             {
-                if (m.Name.IndexOf("Terminal", StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    method = m;
-                    break;
-                }
+                if (m.Name != "Terminals") continue;
+                var ps = m.GetParameters();
+                if (ps.Length == 16 && ps[0].ParameterType.IsAssignableFrom(typeof(Project)))
+                { method = m; break; }
             }
             if (method == null)
                 throw WorkerException.NotImplemented(
-                    "Renumber 中未找到端子相关方法（反射），terminals 重编号暂不可用；"
-                    + "可用 action_execute 的 renumber Action 代替。",
-                    new JObject { ["gap"] = "Renumber terminals method not found" });
-            throw WorkerException.NotImplemented(
-                "找到疑似端子重编号方法 " + DescribeSignature(method)
-                + "，但参数语义未查证，v0.1 不猜测调用；"
-                + "可用 action_execute 的 renumber Action 代替。",
-                new JObject
+                    "Renumber.Terminals(Project,16参) 反射未找到，terminals 重编号暂不可用。",
+                    new JObject { ["gap"] = "Terminals method not found" });
+            var scheme = p.GetString("scheme", "scheme_name", "schemeName") ?? "";
+            var potential = p.GetString("potential", "potential_mode") ?? "IgnoreNumbering";
+            var ps3 = method.GetParameters();
+            var args = new object[16];
+            args[0] = project;
+            for (var i = 1; i < 16; i++)
+            {
+                var t = ps3[i].ParameterType;
+                var n = ps3[i].Name.ToLowerInvariant();
+                if (t.IsEnum)
                 {
-                    ["gap"] = "Renumber terminals signature unverified",
-                    ["signature"] = DescribeSignature(method)
-                });
+                    // 顺序/电位/多端子/字母：默认取语义最保守的成员名。
+                    string want = null;
+                    if (t.Name == "TerminalsSequence") want = p.GetString("sequence") ?? "Collector";
+                    else if (t.Name == "TerminalsPotential") want = potential;
+                    else if (t.Name == "MultipleTerminals") want = "DontModify";
+                    else if (t.Name == "TerminalsWithAlphabeticalCharacters") want = "DontModify";
+                    try { args[i] = Enum.Parse(t, want, true); }
+                    catch { args[i] = Enum.GetValues(t).GetValue(0); }
+                }
+                else if (t == typeof(string))
+                    args[i] = n.Contains("scheme") ? scheme
+                        : n.Contains("prefix") ? (p.GetString("prefix") ?? "")
+                        : (p.GetString("suffix") ?? "");
+                else if (t == typeof(int))
+                    args[i] = n.Contains("start")
+                        ? p.GetInt(1, "start", "start_value", "startValue")
+                        : p.GetInt(1, "increment", "step");
+                else if (t == typeof(bool)) args[i] = false;
+                else if (t.IsValueType) args[i] = Activator.CreateInstance(t);
+            }
+            InvokeRenumber(renumber, method, args, "Renumber.Terminals");
+            var r = ResultUtil.NewResult(warnings);
+            r["projectPath"] = linkPath;
+            r["scope"] = "terminals";
+            r["scheme"] = scheme;
+            r["potentialMode"] = potential;
+            ResultUtil.Warn(warnings,
+                "端子编号默认 Sequence=Collector、N/PE/SH 电位="
+                + potential + "、多端子/字母不改；scheme 为空是否等同默认方案"
+                + "官方未明文，抛 InvalidScheme 时请传方案名。");
+            return r;
         }
 
         private static MethodInfo FindMethod(Type type, string name, int argCount,
@@ -364,31 +619,6 @@ namespace EplanMcp.Worker
         }
 
         /// <summary>按参数类型填重编号参数：首参给集合，其余枚举首值/空串/0/false。</summary>
-        private static object[] BuildRenumberArgs(
-            MethodInfo method, object firstArg, JArray warnings)
-        {
-            var ps = method.GetParameters();
-            var args = new object[ps.Length];
-            for (var i = 0; i < ps.Length; i++)
-            {
-                var t = ps[i].ParameterType;
-                if (i == 0) { args[i] = firstArg; continue; }
-                if (t.IsEnum)
-                {
-                    var values = Enum.GetValues(t);
-                    args[i] = values.Length > 0 ? values.GetValue(0) : Activator.CreateInstance(t);
-                    ResultUtil.Warn(warnings,
-                        "参数 " + ps[i].Name + "（" + t.Name + "）取枚举第一个值 "
-                        + args[i] + "（含义未查证）。");
-                }
-                else if (t == typeof(string)) args[i] = "";
-                else if (t == typeof(bool)) args[i] = false;
-                else if (t.IsValueType) args[i] = Activator.CreateInstance(t);
-                else args[i] = null;
-            }
-            return args;
-        }
-
         private static void InvokeRenumber(
             object renumber, MethodInfo method, object[] args, string context)
         {
@@ -472,91 +702,112 @@ namespace EplanMcp.Worker
                 "output_path", "outputPath", "output", "file_path", "filePath");
             var outputPath = policy.CheckPath(outputRaw, "output_path");
             Policy.EnsureDirectory(Path.GetDirectoryName(outputPath));
+            // PartsService.Format 只有 XML/CSV；按扩展名选，
+            // 其余扩展名明确拒绝（不再传空 converter 必抛 InvalidConverter）。
+            var ext = Path.GetExtension(outputPath).ToLowerInvariant();
+            PartsService.Format format;
+            if (ext == ".csv" || ext == ".tsv" || ext == ".txt")
+                format = PartsService.Format.CSV;
+            else if (ext == ".xml")
+                format = PartsService.Format.XML;
+            else
+                throw WorkerException.Validation(
+                    "export_bom 只支持 .csv/.xml（PartsService.Format 仅 CSV/XML）："
+                    + outputPath,
+                    new JObject { ["field"] = "output_path" });
+            // 官方：导出路径扩展名自动添加，传带扩展名可能变 .csv.csv，
+            // 故剥掉扩展名传入，导出后核对实际文件并改名到目标。
+            var basePath = outputPath.Substring(0, outputPath.Length - ext.Length);
 
             return session.WithProject(linkPath, project =>
             {
-                // 首选 HEServices.PartsService.ExportPartsList(Project,String,String)，
-                // 参数语义未查证：反射试 (project, outputPath, "")。
-                string partsError = null;
-                var partsType = typeof(Generate).Assembly.GetType(
-                    "Eplan.EplApi.HEServices.PartsService")
-                    ?? ReflectUtil.FindTypeByName("PartsService", "HEServices");
-                if (partsType != null)
+                new PartsService().ExportPartsList(project, basePath, format);
+                var produced = basePath + ext;
+                if (!File.Exists(produced))
                 {
-                    var method = FindMethod(partsType, "ExportPartsList", 3, typeof(Project));
-                    if (method != null)
+                    // 兜底找同目录同名前缀的新文件。
+                    var dir = Path.GetDirectoryName(outputPath);
+                    var stem = Path.GetFileName(basePath);
+                    foreach (var f in Directory.GetFiles(dir, stem + ".*"))
                     {
-                        try
-                        {
-                            var instance = Activator.CreateInstance(partsType);
-                            method.Invoke(instance,
-                                new object[] { project, outputPath, "" });
-                        }
-                        catch (Exception ex)
-                        {
-                            var inner = ex;
-                            while (inner is TargetInvocationException
-                                   && inner.InnerException != null)
-                                inner = inner.InnerException;
-                            partsError = inner.Message;
-                        }
-                    }
-                    else
-                    {
-                        partsError = "ExportPartsList(3 参) 反射未找到";
+                        produced = f;
+                        break;
                     }
                 }
-                else
+                if (File.Exists(produced)
+                    && !string.Equals(produced, outputPath, StringComparison.OrdinalIgnoreCase))
                 {
-                    partsError = "PartsService 类型反射未找到";
+                    if (File.Exists(outputPath)) File.Delete(outputPath);
+                    File.Move(produced, outputPath);
                 }
-
-                if (partsError == null && File.Exists(outputPath))
-                {
-                    var r = ResultUtil.NewResult(warnings);
-                    r["projectPath"] = linkPath;
-                    r["outputPath"] = outputPath;
-                    r["method"] = "PartsService.ExportPartsList";
-                    AddOutputFileInfo(r, outputPath, warnings);
-                    ResultUtil.Warn(warnings,
-                        "ExportPartsList 参数语义未查证（传 project/outputPath/空串），"
-                        + "导出格式/内容请实机核对。");
-                    return r;
-                }
-
-                // Fallback：Action partslist（参数名未查证，如实注明）。
-                ResultUtil.Warn(warnings,
-                    "PartsService 路径未成功（" + (partsError ?? "输出文件未生成")
-                    + "），fallback 到 Action partslist（参数名未查证）。");
-                string actionError = null;
+                var r = ResultUtil.NewResult(warnings);
+                r["projectPath"] = linkPath;
+                r["outputPath"] = outputPath;
+                r["method"] = "PartsService.ExportPartsList(Project,path,Format." + format + ")";
+                r["format"] = format.ToString();
+                // BOM 完整性：主功能按标识去重统计绑定情况。
+                // 未绑定时导出的清单不是可采购 BOM，明确警告。
                 try
                 {
-                    var command = "partslist /PROJECTNAME:" + QuoteActionValue(linkPath)
-                        + " /OUTPUTFILE:" + QuoteActionValue(outputPath);
-                    ExecuteActionCommand(command, warnings);
+                    var mainByTag = new System.Collections.Generic.Dictionary<string, Function>();
+                    foreach (var page in project.Pages ?? new Page[0])
+                    {
+                        Function[] fns;
+                        try { fns = page.Functions ?? new Function[0]; }
+                        catch { continue; }
+                        foreach (var fn in fns)
+                        {
+                            var isMain = EplanHelpers.IsMainFunction(fn);
+                            if (!isMain.HasValue || !isMain.Value) continue;
+                            var tag = EplanHelpers.NormalizeTag(
+                                EplanHelpers.FunctionTag(fn, "FUNC_IDENTDEVICETAG"));
+                            if (tag.Length == 0) continue;
+                            if (!mainByTag.ContainsKey(tag))
+                                mainByTag[tag] = fn;
+                        }
+                    }
+                    var unbound = new JArray();
+                    var bound = 0;
+                    foreach (var kv in mainByTag)
+                    {
+                        if (EplanHelpers.HasBoundPart(kv.Value)) bound++;
+                        else unbound.Add(kv.Key);
+                    }
+                    r["bomIntegrity"] = new JObject
+                    {
+                        ["mainFunctionCount"] = mainByTag.Count,
+                        ["boundCount"] = bound,
+                        ["unboundCount"] = unbound.Count,
+                        ["unboundTags"] = unbound,
+                        ["complete"] = mainByTag.Count > 0 && unbound.Count == 0
+                    };
+                    if (unbound.Count > 0)
+                    {
+                        var names = new List<string>();
+                        foreach (var t in unbound) names.Add((string)t);
+                        ResultUtil.Warn(warnings,
+                            "BOM 不完整：" + unbound.Count + " 个主功能未绑定部件号（"
+                            + string.Join(", ", names.ToArray())
+                            + "），导出的清单不可直接采购；"
+                            + "请绑定用户部件库中的真实部件号后重新导出。");
+                    }
+                    if (mainByTag.Count == 0)
+                        ResultUtil.Warn(warnings,
+                            "未识别到主功能（IsMainFunction 回读为空），"
+                            + "BOM 完整性无法确认。");
                 }
                 catch (Exception ex)
                 {
-                    actionError = ex.Message;
+                    ResultUtil.Warn(warnings,
+                        "BOM 完整性统计失败：" + ex.Message);
                 }
-                if (File.Exists(outputPath))
-                {
-                    var r = ResultUtil.NewResult(warnings);
-                    r["projectPath"] = linkPath;
-                    r["outputPath"] = outputPath;
-                    r["method"] = "Action partslist (fallback)";
-                    AddOutputFileInfo(r, outputPath, warnings);
-                    return r;
-                }
-                throw WorkerException.NotImplemented(
-                    "export_bom 两条路径均未生成输出文件：PartsService（"
-                    + (partsError ?? "无输出") + "）；Action partslist（"
-                    + (actionError ?? "无输出") + "）。参数语义未查证，需实机确认后补齐。",
-                    new JObject
-                    {
-                        ["gap"] = "ExportPartsList/partslist parameters unverified",
-                        ["outputPath"] = outputPath
-                    });
+                AddOutputFileInfo(r, outputPath, warnings);
+                if (!File.Exists(outputPath))
+                    throw WorkerException.EplanUnavailable(
+                        "ExportPartsList 已返回但未生成输出文件：" + outputPath
+                        + "（工程可能无部件引用）。",
+                        new JObject { ["outputPath"] = outputPath });
+                return r;
             }, "export_bom");
         }
 

@@ -1,0 +1,142 @@
+using System;
+using Newtonsoft.Json.Linq;
+
+namespace EplanMcp.Worker
+{
+    /// <summary>
+    /// 符号语义目录（2026-12-22 实测枚举 GB_symbol/SPECIAL + 官方
+    /// Symbol overview 对照）。symbol_search 只按符号名子串匹配、
+    /// 无描述，选型靠命名猜正是起保停错选（S 当主触点、SSN 当按钮、
+    /// FTR 当热继、Q3 当断路器）的根源。本目录给常用器件的正确
+    /// 符号/库/极数/用法与避坑，agent 画图前先查 eplan_symbol_catalog。
+    /// verified: measured=真机放置验证；exists=库中实测存在未放置；
+    /// inferred=命名/文献推测，用前沙盒验证。
+    /// </summary>
+    public static class SymbolCatalog
+    {
+        private sealed class Entry
+        {
+            public string Key, Name, Library, Symbol, Poles, Usage, Avoid, Verified;
+        }
+
+        private static readonly Entry[] Entries =
+        {
+            new Entry { Key="breaker_3p", Name="断路器三极", Library="GB_symbol", Symbol="FA3", Poles="3",
+                Usage="主回路 QF；FA1/2/4 为 1/2/4 极", Avoid="Q3 是三极负荷开关不是断路器", Verified="exists" },
+            new Entry { Key="motor_breaker_3p", Name="电动机保护断路器三极", Library="GB_symbol", Symbol="QL3", Poles="3",
+                Usage="电机主回路保护开关", Avoid="", Verified="exists" },
+            new Entry { Key="contactor_main_no", Name="接触器功率主触点 NO（单极）", Library="GB_symbol", Symbol="SL", Poles="1",
+                Usage="KM 主触点：三相用 3×SL 同一设备标识（一个接触器三极）", Avoid="S 是普通辅助触点，不能当主触点；KM2/3/4 是线圈不是触点", Verified="exists" },
+            new Entry { Key="contactor_main_nc", Name="接触器功率主触点 NC（单极）", Library="GB_symbol", Symbol="OL", Poles="1",
+                Usage="功率 NC 主触点", Avoid="", Verified="exists" },
+            new Entry { Key="contactor_main_3p_candidate", Name="三极一体功率触点（候选）", Library="GB_symbol", Symbol="SL3", Poles="3?",
+                Usage="库中存在，疑似三极一体；放置前沙盒验证连接点数", Avoid="未验证前不要直接用于正式图", Verified="inferred" },
+            new Entry { Key="coil", Name="接触器/继电器线圈", Library="GB_symbol", Symbol="K", Poles="-",
+                Usage="KM/KA 线圈；KW 交流继电器，KA* 吸合延时，KR* 释放延时", Avoid="KM2/3/4 后缀不是极数，是多功能线圈编号", Verified="measured" },
+            new Entry { Key="aux_no", Name="辅助触点 NO", Library="GB_symbol", Symbol="S", Poles="1",
+                Usage="自锁/互锁辅助触点", Avoid="不能当功率主触点（用 SL）", Verified="measured" },
+            new Entry { Key="aux_nc", Name="辅助触点 NC", Library="GB_symbol", Symbol="O", Poles="1",
+                Usage="热继辅助 NC、互锁 NC", Avoid="", Verified="exists" },
+            new Entry { Key="thermal_3p", Name="热继电器三极热元件", Library="GB_symbol", Symbol="FT3", Poles="3",
+                Usage="FR 主回路热元件；FT1 单极 FT4 四极", Avoid="FTR1/2/3 是熔断器式隔离开关不是热继", Verified="exists" },
+            new Entry { Key="motor_3ph", Name="三相异步电机", Library="GB_symbol", Symbol="M3", Poles="3",
+                Usage="M1 电机；M2YD 星三角，M6 变极", Avoid="", Verified="measured" },
+            new Entry { Key="pushbutton_no", Name="按钮 NO（启动）", Library="GB_symbol", Symbol="SSD", Poles="1",
+                Usage="SB 启动按钮；SSA 通用 NO 按钮", Avoid="SSN 是凸轮开关不是按钮", Verified="exists" },
+            new Entry { Key="pushbutton_nc", Name="按钮 NC（停止）", Library="GB_symbol", Symbol="SOD", Poles="1",
+                Usage="SB 停止按钮；SOA 通用 NC 按钮", Avoid="SON 是凸轮开关不是按钮", Verified="exists" },
+            new Entry { Key="estop_nc", Name="急停 NC", Library="GB_symbol", Symbol="SONOT1", Poles="1",
+                Usage="急停按钮 SONOT1~4", Avoid="", Verified="exists" },
+            new Entry { Key="fuse_3p", Name="熔断器三极", Library="GB_symbol", Symbol="F3", Poles="3",
+                Usage="F1/F2/Fn 为 1/2/n 极", Avoid="KM 线圈回路不要串保险（用户 2026-12-23 明确）；热继辅助触点 O 不是保险", Verified="exists" },
+            new Entry { Key="lamp", Name="指示灯", Library="GB_symbol", Symbol="H", Poles="-",
+                Usage="HLED 为 LED 灯", Avoid="", Verified="exists" },
+            new Entry { Key="transformer_1ph", Name="单相变压器", Library="GB_symbol", Symbol="T11", Poles="-",
+                Usage="控制变压器；TS11 同类", Avoid="", Verified="exists" },
+            new Entry { Key="terminal", Name="端子", Library="GB_symbol", Symbol="X", Poles="1",
+                Usage="进线/出线端子排 X1", Avoid="XTRPE 是大框接地端子，电机 PE 接地不要用（观感差、多余引脚）", Verified="exists" },
+            new Entry { Key="earth", Name="接地符号", Library="GB_symbol", Symbol="ERDE", Poles="1",
+                Usage="电机 PE 接地：单引脚相对 (0,+2) 向上，放电机 PE 引脚正下方相接，标识 -PE 隐藏显示且须设主功能标记（否则 check_run 报设备无主功能）；ERDE1 半圆/ERDE2 圆圈/ERDE3 三角为其它接地画法", Avoid="MASSE 是机壳/底盘地（T 形），不是保护接地；XTRPE 大框不要用", Verified="measured" },
+            new Entry { Key="potential_def", Name="电位定义点（进电）", Library="SPECIAL", Symbol="PDEF", Poles="1",
+                Usage="电位定义点；进电/出点优先用 BP 红色箭头中断点命名", Avoid="GB 的 L1 是电感不是进电；PDEF 实测无引脚（2026-12-23 沙盒）", Verified="exists" },
+            new Entry { Key="interruption_point", Name="中断点红色箭头（进电/出线）", Library="SPECIAL", Symbol="BP", Poles="1",
+                Usage="进电/出点红色箭头：变体3箭头向下，连接点 (0,-1)Down/(0,0)Up（2026-12-23 沙盒实测）；命名即电位名 L1/L2/L3/U/V/W/L/N，同名自动配对（U/V/W 上下两端同名贯通）、单端开放不报错；经 SymbolReference.Create 派发 InterruptionPoint 并命名，命名后须补 VisibleName+属性放置否则图面不显示名称（回读 Name 带 =+- 前缀、VisibleName 空）；与相邻引脚的连接不进 Pin.Connections，以 GraphicalConnections 线段回读为连通证据", Avoid="普通 Function 创建 BP 报 S063085；TP 是三向连接点不是箭头，PDEF 无引脚；BPIN 单连接点在原点、BPOUT 连接点偏移 4mm，均已实测但模板用 BP", Verified="measured" },
+            new Entry { Key="tnode_right", Name="T 节点（向右分支）", Library="SPECIAL", Symbol="TOUR", Poles="-",
+                Usage="自锁并联左端分支（200,208)/(200,176) 实测，连接点 Down/Up/Right(+2)", Avoid="TLRU 方向错会断竖线", Verified="measured" },
+            new Entry { Key="corner_angle", Name="转角（弯头）", Library="SPECIAL", Symbol="CO", Poles="-",
+                Usage="矩形支路右拐角：Routing 2连接点，变体3=Left+Down（右上拐角）、变体2=Left+Up（右下拐角），2026-12-23 完整回路沙盒实测上下支路均连通；无多余引脚、无残桩", Avoid="拐角不要用 T 节点 TOUL/TLRO，第三引脚图面留小竖/斜桩残桩", Verified="measured" },
+            new Entry { Key="tnode_left", Name="T 节点（向左分支）", Library="SPECIAL", Symbol="TOUL", Poles="-",
+                Usage="T 节点连接点 Down/Up/Left(-2)；仅真三向分支时用", Avoid="当拐角用会留第三引脚残桩，拐角用 CO 转角符号", Verified="measured" },
+            new Entry { Key="plc_connection", Name="PLC 连接点", Library="GB_symbol", Symbol="PLC_CBOX", Poles="-",
+                Usage="分布式 PLC IO 连接点，另有 25 个变体", Avoid="PLC 盒本体需黑盒+连接点拼装", Verified="exists" },
+            new Entry { Key="limit_switch_no", Name="限位开关 NO", Library="GB_symbol", Symbol="SSM", Poles="1",
+                Usage="SOM 为 NC；接近开关 SSNS1/SONS1", Avoid="", Verified="exists" },
+        };
+
+        public static JArray ToJson(string query)
+        {
+            var arr = new JArray();
+            foreach (var e in Entries)
+            {
+                if (!string.IsNullOrWhiteSpace(query))
+                {
+                    var q = query.Trim();
+                    var hay = e.Key + " " + e.Name + " " + e.Symbol + " " + e.Usage;
+                    if (hay.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0)
+                        continue;
+                }
+                arr.Add(new JObject
+                {
+                    ["key"] = e.Key,
+                    ["name"] = e.Name,
+                    ["library"] = e.Library,
+                    ["symbol"] = e.Symbol,
+                    ["poles"] = e.Poles,
+                    ["usage"] = e.Usage,
+                    ["avoid"] = e.Avoid,
+                    ["verified"] = e.Verified
+                });
+            }
+            return arr;
+        }
+
+        public static string SymbolFor(string key)
+        {
+            foreach (var e in Entries)
+                if (e.Key == key) return e.Symbol;
+            return null;
+        }
+
+        public static string LibraryFor(string key)
+        {
+            foreach (var e in Entries)
+                if (e.Key == key) return e.Library;
+            return null;
+        }
+
+        /// <summary>
+        /// 按库+符号名查目录。library 为空时只按符号名匹配。
+        /// 返回 verified 等级（measured/exists/inferred），不在目录返回 null。
+        /// 连接符号（SPECIAL 的 T 节点/转角/中断点）也在目录内。
+        /// </summary>
+        public static string VerifiedFor(string library, string symbol)
+        {
+            if (string.IsNullOrWhiteSpace(symbol)) return null;
+            var sym = symbol.Trim();
+            foreach (var e in Entries)
+            {
+                if (!string.Equals(e.Symbol, sym,
+                        StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (!string.IsNullOrWhiteSpace(library)
+                    && !string.Equals(e.Library, library.Trim(),
+                        StringComparison.OrdinalIgnoreCase))
+                    continue;
+                return e.Verified;
+            }
+            return null;
+        }
+
+        public static int Count { get { return Entries.Length; } }
+    }
+}

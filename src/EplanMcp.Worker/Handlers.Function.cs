@@ -148,12 +148,81 @@ namespace EplanMcp.Worker
             var x = p.GetDouble(0, "x", "position_x", "positionX");
             var y = p.GetDouble(0, "y", "position_y", "positionY");
             var deviceTag = p.GetString("device_tag", "deviceTag", "tag", "name");
+            // 未实测符号警告：目录外符号语义未经实测，按名猜选正是
+            // 历史错选（S/SSN/FTR/Q3）的根源；不拦截放置，但明确警告。
+            var catalogVerified = SymbolCatalog.VerifiedFor(library, symbolName);
+            if (catalogVerified == null)
+                ResultUtil.Warn(warnings,
+                    "符号 " + (library ?? "(未指定库)") + "/" + symbolName
+                    + " 不在已实测符号目录（eplan_symbol_catalog）内，语义未经实测；"
+                    + "请先查目录或在沙盒工程验证后再用于交付图。");
+            else if (catalogVerified == "inferred")
+                ResultUtil.Warn(warnings,
+                    "符号 " + symbolName + " 在目录中为 inferred（推测，未放置验证），"
+                    + "请先在沙盒工程验证连接点与语义。");
 
             return session.WithProject(linkPath, project =>
             {
                 var page = EplanHelpers.FindPage(project, pageName);
                 var variant = EplanHelpers.ResolveSymbolVariant(
                     project, library, symbolName, variantIndex, warnings);
+                // 中断点箭头 BP 经 SymbolReference.Create 派发
+                // InterruptionPoint 子类，普通 Function 创建报
+                // S063085（2026-12-23 沙盒实测）。device_tag 即
+                // 中断点名（电位名，如 L1/L/N）；命名后补
+                // VisibleName+属性放置否则图面不显示名称。
+                if (symbolName.Trim().ToUpperInvariant().StartsWith("BP"))
+                {
+                    InterruptionPoint ip = null;
+                    try
+                    {
+                        ip = SymbolReference.Create(variant, page)
+                            as InterruptionPoint;
+                    }
+                    catch (Exception ex)
+                    {
+                        ResultUtil.Warn(warnings,
+                            "SymbolReference.Create 中断点失败，"
+                            + "回退 InterruptionPoint.Create：" + ex.Message);
+                    }
+                    if (ip == null)
+                    {
+                        ip = new InterruptionPoint();
+                        ip.Create(page, variant);
+                    }
+                    ip.Location = new PointD(x, y);
+                    JObject display = null;
+                    if (!string.IsNullOrWhiteSpace(deviceTag))
+                    {
+                        try { ip.Name = deviceTag.Trim(); }
+                        catch (Exception ex)
+                        {
+                            ResultUtil.Warn(warnings,
+                                "中断点命名失败：" + ex.Message);
+                        }
+                        display = EplanHelpers
+                            .EnsureInterruptionPointDisplay(
+                                ip, deviceTag.Trim(), warnings);
+                    }
+                    var ir = ResultUtil.NewResult(warnings);
+                    ir["projectPath"] = linkPath;
+                    ir["page"] = EplanHelpers.PageInfoJson(page);
+                    ir["symbolName"] = symbolName;
+                    ir["library"] = library;
+                    ir["variant"] = variantIndex;
+                    ir["location"] = new JObject { ["x"] = x, ["y"] = y };
+                    ir["interruptionPoint"] = new JObject
+                    {
+                        ["name"] = SafeIpName(ip),
+                        ["normalizedName"] = EplanHelpers.NormalizeTag(
+                            SafeIpName(ip)),
+                        ["visibleName"] = SafeIpVisible(ip),
+                        ["display"] = display,
+                        ["graphicalConnections"] =
+                            EplanHelpers.GraphicalConnectionsJson(ip)
+                    };
+                    return ir;
+                }
                 var fn = new Function();
                 fn.Create(page, variant);
                 fn.Location = new PointD(x, y);
@@ -174,6 +243,16 @@ namespace EplanMcp.Worker
                 r["function"] = EplanHelpers.FunctionInfoJson(fn);
                 return r;
             }, "function_place");
+        }
+
+        private static string SafeIpName(InterruptionPoint ip)
+        {
+            try { return ip.Name; } catch { return null; }
+        }
+
+        private static string SafeIpVisible(InterruptionPoint ip)
+        {
+            try { return ip.VisibleName; } catch { return null; }
         }
 
         // ---------- function_set_properties ----------
@@ -236,7 +315,8 @@ namespace EplanMcp.Worker
                     }
                     string err;
                     var value = TokenToString(prop.Value);
-                    // 设备标识走 Function.Name（IDENTDEVICETAG 只读）。
+                    // 设备标识走 Function.Name（IDENTDEVICETAG 只读），
+                    // TrySetDeviceTag 同时补 VisibleName + DT 属性放置。
                     if (prop.Name == "device_tag" || prop.Name == "FUNC_IDENTDEVICETAG"
                         || prop.Name == "FUNC_IDENTNAME")
                     {
@@ -244,6 +324,55 @@ namespace EplanMcp.Worker
                             applied[prop.Name] = value;
                         else
                             failed[prop.Name] = "Function.Name 写入失败，见 warnings";
+                        continue;
+                    }
+                    // 显示名直写（存量元件补显示，不改识别名）。
+                    if (prop.Name == "visible_name" || prop.Name == "FUNC_VISIBLENAME"
+                        || prop.Name == "FUNC_VISIBLEDEVICETAG")
+                    {
+                        try
+                        {
+                            fn.VisibleName = value;
+                            EplanHelpers.EnsureDeviceTagDisplay(fn, warnings);
+                            applied[prop.Name] = value;
+                        }
+                        catch (Exception ex) { failed[prop.Name] = ex.Message; }
+                        continue;
+                    }
+                    // 触点映像：contact_image=none|in_path|on_component
+                    // （none 删除页底堆叠的映像对象）。
+                    if (prop.Name == "contact_image" || prop.Name == "FUNC_CONTACTIMAGE")
+                    {
+                        if (EplanHelpers.TrySetContactImage(fn, value, warnings))
+                            applied[prop.Name] = value;
+                        else
+                            failed[prop.Name] = "ContactImageType 设置失败，见 warnings";
+                        continue;
+                    }
+                    // 主功能标记：is_main_function=true/false
+                    // （单功能设备如接地符号 -PE 无主功能时
+                    // check_run 报「设备无主功能」error）。
+                    if (prop.Name == "is_main_function"
+                        || prop.Name == "FUNC_MAINFUNCTION")
+                    {
+                        try
+                        {
+                            fn.IsMainFunction =
+                                value == "true" || value == "1";
+                            applied[prop.Name] = value;
+                        }
+                        catch (Exception ex) { failed[prop.Name] = ex.Message; }
+                        continue;
+                    }
+                    // 不改名只确保标识显示：ensure_display=true。
+                    if (prop.Name == "ensure_display" || prop.Name == "show_device_tag")
+                    {
+                        if (value == "true" || value == "1")
+                        {
+                            EplanHelpers.EnsureDeviceTagDisplay(fn, warnings);
+                            applied[prop.Name] = value;
+                        }
+                        else failed[prop.Name] = "ensure_display 须为 true";
                         continue;
                     }
                     if (ReflectUtil.TrySetProp(props, prop.Name, value, out err))
@@ -317,6 +446,71 @@ namespace EplanMcp.Worker
             }
         }
 
+        // ---------- function_find（既有工程定位，只读） ----------
+
+        /// <summary>
+        /// 按设备标识/符号名/页定位既有功能，返回页、坐标、符号、
+        /// 主功能标记、部件引用。query 为空时列全部（受 limit 截断）。
+        /// 编辑既有工程前先用它确认对象存在与位置。
+        /// </summary>
+        public static JObject FunctionFind(EplanSession session, Policy policy, Params p)
+        {
+            var warnings = new JArray();
+            var linkPath = ProjectHandlers.RequireProjectPath(policy, p);
+            var query = p.GetString("query", "device_tag", "deviceTag", "tag", "symbol_name");
+            var pageFilter = p.GetString("page_name", "pageName", "page");
+            var limit = p.GetInt(200, "limit");
+            if (limit <= 0) limit = 200;
+
+            return session.WithProject(linkPath, project =>
+            {
+                var found = new JArray();
+                var total = 0;
+                foreach (var page in project.Pages ?? new Page[0])
+                {
+                    string pageName = null;
+                    try { pageName = page.IdentifyingName ?? page.Name; } catch { }
+                    if (!string.IsNullOrWhiteSpace(pageFilter)
+                        && EplanHelpers.NormalizePageName(pageName)
+                           != EplanHelpers.NormalizePageName(pageFilter))
+                        continue;
+                    Function[] fns;
+                    try { fns = page.Functions ?? new Function[0]; }
+                    catch { continue; }
+                    foreach (var fn in fns)
+                    {
+                        var ident = EplanHelpers.FunctionTag(
+                            fn, "FUNC_IDENTDEVICETAG");
+                        var info = EplanHelpers.FunctionInfoJson(fn);
+                        if (!string.IsNullOrWhiteSpace(query))
+                        {
+                            var q = query.Trim();
+                            var hay = (ident ?? "") + " "
+                                + EplanHelpers.NormalizeTag(ident) + " "
+                                + ((string)info["symbolName"] ?? "") + " "
+                                + (pageName ?? "");
+                            if (hay.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0
+                                && EplanHelpers.NormalizeTag(ident)
+                                   != EplanHelpers.NormalizeTag(q))
+                                continue;
+                        }
+                        total++;
+                        if (found.Count >= limit) continue;
+                        info["page"] = pageName;
+                        found.Add(info);
+                    }
+                }
+                var r = ResultUtil.NewResult(warnings);
+                r["projectPath"] = linkPath;
+                r["query"] = query;
+                r["totalMatched"] = total;
+                r["count"] = found.Count;
+                r["truncated"] = total > found.Count;
+                r["functions"] = found;
+                return r;
+            }, "function_find");
+        }
+
         // ---------- part_assign ----------
 
         public static JObject PartAssign(EplanSession session, Policy policy, Params p)
@@ -332,22 +526,45 @@ namespace EplanMcp.Worker
                 throw WorkerException.Validation("count 必须为正整数。",
                     new JObject { ["field"] = "count" });
 
+            if (string.IsNullOrWhiteSpace(partNumber))
+                throw WorkerException.Validation("part_number 不能为空。",
+                    new JObject { ["field"] = "part_number" });
+            partNumber = partNumber.Trim();
+
             return session.WithProject(linkPath, project =>
             {
                 var fn = EplanHelpers.FindFunction(project, deviceTag);
                 // AddArticleReference(String, String, UInt32, Boolean)；
-                // 返回值未查证，不依赖。
+                // 返回值不依赖，写入后回读 ArticleReferences 验证。
                 fn.AddArticleReference(partNumber, variant, (uint)count, false);
+                var refs = EplanHelpers.ArticleReferencesJson(fn);
+                var verified = false;
+                foreach (JObject o in refs)
+                {
+                    var part = (string)o["partNumber"];
+                    if (string.Equals(part, partNumber,
+                            StringComparison.OrdinalIgnoreCase))
+                        verified = true;
+                }
                 var r = ResultUtil.NewResult(warnings);
                 r["projectPath"] = linkPath;
                 r["deviceTag"] = deviceTag;
                 r["partNumber"] = partNumber;
                 r["variant"] = variant;
                 r["count"] = count;
+                r["partVerified"] = verified;
+                r["articleReferences"] = refs;
                 r["function"] = EplanHelpers.FunctionInfoJson(fn);
-                ResultUtil.Warn(warnings,
-                    "AddArticleReference 的 bool 参数语义未查证，v0.1 传 false；"
-                    + "部件是否存在于部件库未预校验，以 EPLAN 实际结果为准。");
+                if (!verified)
+                    ResultUtil.Warn(warnings,
+                        "部件引用写入后回读未找到 " + partNumber
+                        + "：部件号可能不存在于当前部件库，或回读 API 未返回引用。"
+                        + "请核对部件库（示例库 ESS_part001 不是真实部件库），"
+                        + "不要把未验证的部件号当作可采购部件。");
+                else
+                    ResultUtil.Warn(warnings,
+                        "部件引用已回读确认；部件号是否真实可采购取决于用户部件库，"
+                        + "本工具不编造也不校验供应商数据。");
                 return r;
             }, "part_assign");
         }

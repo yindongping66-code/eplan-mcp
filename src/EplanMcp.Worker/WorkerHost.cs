@@ -13,10 +13,10 @@ namespace EplanMcp.Worker
     public sealed class WorkerHost
     {
         public const string Product = "eplan-mcp";
-        public const string Version = "0.1.0";
+        public const string Version = "0.2.0";
         public const int ProtocolVersion = 1;
 
-        /// <summary>业务方法清单（= MCP 工具名去 eplan_ 前缀，共 24 个）。</summary>
+        /// <summary>业务方法清单（= MCP 工具名去 eplan_ 前缀，共 29 个）。</summary>
         public static readonly string[] MethodNames =
         {
             "capabilities",
@@ -27,10 +27,11 @@ namespace EplanMcp.Worker
             "symbol_search", "function_place", "function_set_properties",
             "part_assign",
             "terminal_create", "plc_box_create", "cable_create",
-            "connection_generate", "connection_line_place", "renumber", "check_run",
+            "connection_generate", "connection_line_place", "connection_symbol_place", "renumber", "check_run",
             "report_update",
             "export_pdf", "export_bom",
-            "action_execute"
+            "action_execute",
+            "symbol_catalog", "drawing_validate", "circuit_start_stop", "function_find"
         };
 
         private readonly Policy _policy;
@@ -94,12 +95,17 @@ namespace EplanMcp.Worker
                 case "cable_create": return SpecialHandlers.CableCreate(_session, _policy, p);
                 case "connection_generate": return GenerateHandlers.ConnectionGenerate(_session, _policy, p);
                 case "connection_line_place": return GenerateHandlers.ConnectionLinePlace(_session, _policy, p);
+                case "connection_symbol_place": return GenerateHandlers.ConnectionSymbolPlace(_session, _policy, p);
                 case "renumber": return GenerateHandlers.Renumber(_session, _policy, p);
                 case "check_run": return GenerateHandlers.CheckRun(_session, _policy, p);
                 case "report_update": return GenerateHandlers.ReportUpdate(_session, _policy, p);
                 case "export_pdf": return GenerateHandlers.ExportPdf(_session, _policy, p);
                 case "export_bom": return GenerateHandlers.ExportBom(_session, _policy, p);
                 case "action_execute": return GenerateHandlers.ActionExecute(_session, _policy, p);
+                case "symbol_catalog": return ValidateHandlers.SymbolCatalogTool(p);
+                case "drawing_validate": return ValidateHandlers.DrawingValidate(_session, _policy, p);
+                case "circuit_start_stop": return ValidateHandlers.CircuitStartStop(_session, _policy, p);
+                case "function_find": return FunctionHandlers.FunctionFind(_session, _policy, p);
                 default:
                     throw WorkerException.NotImplemented(
                         "未知方法：" + method + "。可用方法见 handshake.tools。",
@@ -169,10 +175,10 @@ namespace EplanMcp.Worker
             r["eplan"] = appInfo;
             r["eplanVersion"] = _session.VersionIfInitialized()
                                 ?? EplanPaths.DllVersionHint();
-            // 授权模块清单：无官方 API 枚举已购模块，明确标 gap。
-            r["licenseModules"] = null;
-            r["licenseModulesGap"] =
-                "无官方 API 枚举已购授权模块；Init 成功即证明 EPLAN API 授权可用。";
+            // 授权模块清单：AFu License.GetLicenseModules 官方 API
+            // （2022 DLL 签名实测，推翻此前"无枚举 API"结论）。
+            r["licenseModules"] = LicenseModulesJson(warnings);
+            r["licenseModulesGap"] = null;
             if (_session.Initialized)
                 r["licenseNote"] = "EPLAN Init 成功，API 授权可用"
                     + "（Variant/License 见 eplan 字段）。";
@@ -186,15 +192,55 @@ namespace EplanMcp.Worker
             r["tools"] = tools;
             r["knownGaps"] = new JArray
             {
-                "授权模块清单无官方 API（licenseModules=null）",
-                "renumber terminals 参数语义未查证（NOT_IMPLEMENTED）",
-                "placeholder 变量赋值路径未查证（valueSet/ApplyRecord 可试）",
-                "export_bom 参数语义未查证（PartsService/Action 双路径试）",
-                "离线 Action 可用性待实机验证",
-                "check_run 消息清单未回读（API 未查证）",
-                "page_create document_type 只支持 Circuit"
+                "部件未绑定真实部件号时 BOM 不可采购（需用户部件库）",
+                "只真机验证 EPLAN 2022.0.3 + GB_symbol/SPECIAL，其他版本未验证",
+                "page_create document_type 只支持 Circuit",
+                "页宏覆盖 bool 语义未完全查证",
+                "SL3 三极一体主触点未放置验证",
+                "renumber scheme 为空是否等同默认方案官方未明文",
+                "无删除工具（硬拒绝），试错页需沙盒隔离"
             };
             return r;
+        }
+
+        /// <summary>已授权模块名清单（License.GetLicenseModules，只回可用项）。</summary>
+        private JArray LicenseModulesJson(JArray warnings)
+        {
+            var arr = new JArray();
+            if (!_session.Initialized) return arr;
+            try
+            {
+                var licenseType = ReflectUtil.FindTypeByName("License", "AFu");
+                if (licenseType == null)
+                {
+                    ResultUtil.Warn(warnings, "License 类型反射未找到，授权模块未枚举。");
+                    return arr;
+                }
+                var license = System.Activator.CreateInstance(licenseType);
+                var dictType = typeof(System.Collections.Generic.Dictionary<,>)
+                    .MakeGenericType(
+                        ReflectUtil.FindTypeByName("LicenseOptions", "AFu"),
+                        typeof(bool));
+                var dict = System.Activator.CreateInstance(dictType);
+                var method = licenseType.GetMethod("GetLicenseModules");
+                var args = new object[] { dict };
+                method.Invoke(license, args);
+                var filled = (System.Collections.IDictionary)args[0];
+                foreach (System.Collections.DictionaryEntry entry in filled)
+                {
+                    if (entry.Value is bool && (bool)entry.Value)
+                        arr.Add(entry.Key.ToString());
+                }
+            }
+            catch (Exception ex)
+            {
+                var inner = ex;
+                while (inner is System.Reflection.TargetInvocationException
+                       && inner.InnerException != null)
+                    inner = inner.InnerException;
+                ResultUtil.Warn(warnings, "枚举授权模块失败：" + inner.Message);
+            }
+            return arr;
         }
     }
 }

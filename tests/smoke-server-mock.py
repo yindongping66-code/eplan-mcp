@@ -134,7 +134,7 @@ def main():
             tool_names = [t["name"] for t in tools]
             print(f"tools/list count: {len(tools)}")
             print(f"tools: {', '.join(tool_names)}")
-            check("tools/list 数量 = 24", len(tools) == 24)
+            check("tools/list 数量 = 29", len(tools) == 29)
             check("tools/list 含 eplan_capabilities 与 eplan_action_execute",
                   "eplan_capabilities" in tool_names and "eplan_action_execute" in tool_names)
 
@@ -182,6 +182,13 @@ def main():
                 "symbol_name": "IEC_contactor", "x": 100, "y": 50, "device_tag": "-K1"})
             check("function_place ok 且有备份", placed["ok"] and bool(placed["backupPath"]))
 
+            conn_sym = client.call_tool("eplan_connection_symbol_place", {
+                "project_path": project_path, "page_name": "2",
+                "symbol_name": "TLRU", "x": 100, "y": 54})
+            check("connection_symbol_place ok 且有备份",
+                  conn_sym["ok"] and bool(conn_sym["backupPath"])
+                  and conn_sym["result"]["symbolName"] == "TLRU")
+
             part = client.call_tool("eplan_part_assign", {
                 "project_path": project_path, "page_name": "2",
                 "device_tag": "-K1", "part_number": "Siemens.3RT2026-1BB40"})
@@ -199,6 +206,26 @@ def main():
             check("export_bom ok 且文件落盘含 -K1",
                   bom["ok"] and os.path.isfile(bom_path)
                   and "-K1" in open(bom_path, encoding="utf-8").read())
+
+            catalog = client.call_tool("eplan_symbol_catalog", {"query": "接触器"})
+            check("symbol_catalog ok", catalog["ok"] and catalog["result"]["count"] > 0)
+
+            circuit = client.call_tool("eplan_circuit_start_stop", {
+                "project_path": project_path, "page_name": "+EAA/2"})
+            check("circuit_start_stop ok 且有备份",
+                  circuit["ok"] and bool(circuit["backupPath"])
+                  and circuit["result"]["placedCount"] == 20)
+
+            validate = client.call_tool("eplan_drawing_validate",
+                                        {"project_path": project_path})
+            check("drawing_validate ok 且进电通过",
+                  validate["ok"] and validate["result"]["passed"]
+                  and "partBinding" in validate["result"])
+
+            found = client.call_tool("eplan_function_find", {
+                "project_path": project_path, "query": "KM1"})
+            check("function_find 定位 KM1",
+                  found["ok"] and found["result"]["totalMatched"] >= 3)
 
             denied_action = client.call_tool("eplan_action_execute", {
                 "action_name": "deleteproject", "project_path": project_path})

@@ -5,6 +5,7 @@ using Newtonsoft.Json.Linq;
 using Eplan.EplApi.Base;
 using Eplan.EplApi.DataModel;
 using Eplan.EplApi.HEServices;
+using Eplan.EplApi.DataModel.Graphics;
 
 namespace EplanMcp.Worker
 {
@@ -108,17 +109,28 @@ namespace EplanMcp.Worker
             var variant = p.GetInt(0, "variant", "variant_index", "variantIndex");
             var x = p.GetDouble(0, "x", "position_x", "positionX");
             var y = p.GetDouble(0, "y", "position_y", "positionY");
+            var coordMode = (p.GetString("coordinate_mode", "coordinateMode")
+                             ?? "relative").Trim().ToLowerInvariant();
+            if (coordMode != "relative" && coordMode != "absolute")
+                throw WorkerException.Validation(
+                    "coordinate_mode 只支持 relative/absolute：" + coordMode,
+                    new JObject { ["field"] = "coordinate_mode" });
 
             return session.WithProject(linkPath, project =>
             {
                 var page = EplanHelpers.FindPage(project, pageName);
                 var before = EplanHelpers.PlacementCount(page);
+                var tagsBefore = PageFunctionTags(page);
                 var insert = new Insert();
-                // WindowMacro(ema文件, 变体, 页, 插入点, MoveKind.Relative)。
-                // MoveKind.Absolute 成员名未查证，只用 Relative；
-                // 返回值确切类型未查证，不依赖，插入后数 placements 变化。
+                // WindowMacro(ema文件, 变体, 页, 插入点, MoveKind)。
+                // Absolute/Relative 两成员均在 2022 HEServices 程序集中
+                // 实测存在；默认 relative 保持既有行为，absolute 为
+                // 图面绝对坐标（真机语义待部署后沙盒确认）。
                 insert.WindowMacro(macroPath, variant, page,
-                    new PointD(x, y), Insert.MoveKind.Relative);
+                    new PointD(x, y),
+                    coordMode == "absolute"
+                        ? Insert.MoveKind.Absolute
+                        : Insert.MoveKind.Relative);
                 var after = EplanHelpers.PlacementCount(page);
                 var r = ResultUtil.NewResult(warnings);
                 r["projectPath"] = linkPath;
@@ -129,9 +141,18 @@ namespace EplanMcp.Worker
                 r["placementsAfter"] = after;
                 if (before >= 0 && after >= 0)
                     r["placementsAdded"] = after - before;
-                ResultUtil.Warn(warnings,
-                    "插入坐标为相对坐标（MoveKind.Relative；Absolute 成员名未查证），"
-                    + "x/y 语义请在实机核对。");
+                r["coordinateMode"] = coordMode;
+                var tagsAfter = PageFunctionTags(page);
+                r["functionTagsAfter"] = tagsAfter;
+                var addedTags = new JArray();
+                foreach (var t in tagsAfter)
+                    if (!tagsBefore.ToString().Contains(t.ToString()))
+                        addedTags.Add(t);
+                r["addedFunctionTags"] = addedTags;
+                if (coordMode == "relative")
+                    ResultUtil.Warn(warnings,
+                        "插入坐标为相对坐标（MoveKind.Relative）；"
+                        + "需要图面绝对坐标时传 coordinate_mode=absolute。");
                 if (before >= 0 && after == before)
                     ResultUtil.Warn(warnings,
                         "插入后页 placements 数量未变化，请核对宏变体/内容是否为空。");
@@ -162,7 +183,7 @@ namespace EplanMcp.Worker
                 if (targetPage == null)
                     throw WorkerException.Validation(
                         "macro_insert_page 需要 page_name 指定目标页"
-                        + "（PageMacro 无目标页的调用方式未查证，v0.1 不编造）。",
+                        + "（PageMacro 无目标页的调用方式未查证，本版不编造）。",
                         new JObject { ["field"] = "page_name" });
                 insert.PageMacro(macroPath, targetPage, project, false);
                 var pagesAfter = (project.Pages ?? new Page[0]).Length;
@@ -173,10 +194,26 @@ namespace EplanMcp.Worker
                 r["pagesBefore"] = pagesBefore;
                 r["pagesAfter"] = pagesAfter;
                 ResultUtil.Warn(warnings,
-                    "PageMacro 的 bool 参数语义（覆盖/新建）未查证，v0.1 传 false，"
+                    "PageMacro 的 bool 参数语义（覆盖/新建）未查证，本版传 false，"
                     + "请在实机确认插入结果（覆盖目标页还是新建页）。");
                 return r;
             }, "macro_insert_page");
+        }
+
+        private static JArray PageFunctionTags(Page page)
+        {
+            var tags = new JArray();
+            try
+            {
+                foreach (var fn in page.Functions ?? new Function[0])
+                {
+                    var tag = EplanHelpers.FunctionTag(
+                        fn, "FUNC_IDENTDEVICETAG");
+                    if (!string.IsNullOrWhiteSpace(tag)) tags.Add(tag);
+                }
+            }
+            catch { }
+            return tags;
         }
 
         private static string RequireMacroFile(Policy policy, Params p, string expectedExt)
@@ -307,9 +344,39 @@ namespace EplanMcp.Worker
                     return r;
                 }
 
-                // 变量逐个赋值：赋值路径（Variables/Values 字段结构）未查证。
-                // 先试 SetPropertyEntry 等明确方法名，反射找不到就 NOT_IMPLEMENTED，
-                // 不猜字段结构乱写。
+                // 变量逐个赋值（强类型，2022 签名实测）：
+                // PlaceHolder.Value[record, var] 索引器 + ApplyRecord(record)。
+                // record 缺省取第一个已有值集，无则建 "Set 1"。
+                var holder = target as PlaceHolder;
+                if (holder == null)
+                    throw WorkerException.NotImplemented(
+                        "占位符对象不是 Graphics.PlaceHolder 强类型，无法赋值。",
+                        new JObject { ["gap"] = "PlaceHolder cast failed" });
+                var record = p.GetString("record", "record_name", "recordName");
+                if (string.IsNullOrWhiteSpace(record))
+                {
+                    try
+                    {
+                        var names2 = holder.GetRecordNames();
+                        if (names2 != null && names2.Count > 0) record = names2[0];
+                    }
+                    catch { }
+                }
+                if (string.IsNullOrWhiteSpace(record)) record = "Set 1";
+                try
+                {
+                    var existing = holder.GetRecordNames();
+                    var found = false;
+                    if (existing != null)
+                        foreach (var n in existing)
+                            if (string.Equals(n, record, StringComparison.OrdinalIgnoreCase))
+                                found = true;
+                    if (!found) holder.ValueSets.Add(record);
+                }
+                catch (Exception ex)
+                {
+                    ResultUtil.Warn(warnings, "确保占位符值集失败：" + ex.Message);
+                }
                 var applied = new JObject();
                 var failed = new JObject();
                 foreach (var prop in values.Properties())
@@ -318,23 +385,57 @@ namespace EplanMcp.Worker
                     var value = prop.Value.Type == JTokenType.String
                         ? prop.Value.Value<string>()
                         : prop.Value.ToString();
-                    string error = null;
-                    var ok = TrySetPlaceholderVariable(target, prop.Name, value, out error);
-                    if (ok) applied[prop.Name] = value;
-                    else failed[prop.Name] = error;
+                    try
+                    {
+                        if (!holder.IsVariableValid(prop.Name))
+                        {
+                            try { holder.Variables.Add(prop.Name); } catch { }
+                        }
+                        var mls = new MultiLangString();
+                        mls.SetAsString(value);
+                        holder.SetValue(record, prop.Name, mls);
+                        applied[prop.Name] = value;
+                    }
+                    catch (Exception ex)
+                    {
+                        failed[prop.Name] = ex.Message;
+                    }
                 }
+                if (applied.Count > 0)
+                {
+                    try { holder.ApplyRecord(record); }
+                    catch (Exception ex)
+                    {
+                        ResultUtil.Warn(warnings,
+                            "ApplyRecord(" + record + ") 失败，值已写入值集但未推到对象："
+                            + ex.Message);
+                    }
+                }
+                r["record"] = record;
                 r["appliedVariables"] = applied;
+                // 回读验证：GetValue(record, var) 反射调用，容错。
+                var readback = new JObject();
+                foreach (var prop in applied.Properties())
+                {
+                    try
+                    {
+                        var v = ReflectUtil.Invoke(holder, "GetValue",
+                            record, prop.Name);
+                        readback[prop.Name] = v == null ? null : v.ToString();
+                    }
+                    catch (Exception ex)
+                    {
+                        readback[prop.Name] = null;
+                        ResultUtil.Warn(warnings,
+                            "占位符变量 " + prop.Name + " 回读失败：" + ex.Message);
+                    }
+                }
+                r["readbackVariables"] = readback;
                 r["failedVariables"] = failed;
                 if (applied.Count == 0 && failed.Count > 0)
-                    throw WorkerException.NotImplemented(
-                        "占位符变量赋值路径未查证且反射未找到明确方法"
-                        + "（试过 SetPropertyEntry/SetVariable 等），"
-                        + "变量赋值暂不可用；可用 valueSet 走 ApplyRecord。",
-                        new JObject
-                        {
-                            ["gap"] = "placeholder variable assignment unverified",
-                            ["failedVariables"] = failed
-                        });
+                    throw WorkerException.EplanUnavailable(
+                        "占位符变量赋值全部失败，详见 details.failedVariables。",
+                        new JObject { ["failedVariables"] = failed });
                 if (failed.Count > 0)
                     ResultUtil.Warn(warnings,
                         "部分占位符变量赋值失败，详见 failedVariables。");
@@ -342,35 +443,5 @@ namespace EplanMcp.Worker
             }, "placeholder_set");
         }
 
-        private static bool TrySetPlaceholderVariable(
-            object placeholder, string variable, string value, out string error)
-        {
-            error = null;
-            // 候选方法名（2024 文档提及 SetPropertyEntry，签名未查证）：
-            // 逐个反射试 (String, String) 形态，找不到明确方法就失败。
-            foreach (var methodName in new[] { "SetPropertyEntry", "SetVariable", "SetValue" })
-            {
-                try
-                {
-                    ReflectUtil.Invoke(placeholder, methodName, variable, value);
-                    return true;
-                }
-                catch (MissingMethodException)
-                {
-                    continue;
-                }
-                catch (Exception ex)
-                {
-                    var inner = ex;
-                    while (inner is System.Reflection.TargetInvocationException
-                           && inner.InnerException != null)
-                        inner = inner.InnerException;
-                    error = methodName + " 调用失败：" + inner.Message;
-                    return false;
-                }
-            }
-            error = "反射未找到变量赋值方法（SetPropertyEntry/SetVariable/SetValue 均无 (String,String) 重载）";
-            return false;
-        }
     }
 }

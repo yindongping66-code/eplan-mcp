@@ -335,6 +335,7 @@ public sealed class WorkerClient : IAsyncDisposable
             if (skippedLinks > 0)
                 warnings.Add($"备份时跳过 {skippedLinks} 个符号链接/重解析点（不跟随，避免循环与越界复制）。");
             warnings.Add($"写前已备份工程目录到 {backupPath}。");
+            PruneOldBackups(sourceDir, warnings);
             return (backupPath, warnings);
         }
         catch (Exception ex)
@@ -356,6 +357,43 @@ public sealed class WorkerClient : IAsyncDisposable
                     ["projectPath"] = projectPath,
                     ["backupPath"] = backupPath
                 });
+        }
+    }
+
+    /// <summary>
+    /// 备份保留策略：同工程 .backup-* 目录只保留最近 BackupKeep 份
+    /// （按名称时间戳排序），更旧的删除并在 warnings 列明；
+    /// BackupKeep=0 不清理。只删本工具生成的备份目录，不碰工程本身。
+    /// </summary>
+    private void PruneOldBackups(string sourceDir, List<string> warnings)
+    {
+        if (Policy.BackupKeep <= 0) return;
+        try
+        {
+            var trimmed = sourceDir.TrimEnd('\\', '/');
+            var parent = Path.GetDirectoryName(trimmed);
+            var name = Path.GetFileName(trimmed);
+            if (string.IsNullOrEmpty(parent) || string.IsNullOrEmpty(name))
+                return;
+            var backups = Directory.GetDirectories(parent, name + ".backup-*")
+                .OrderByDescending(d => d, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            foreach (var old in backups.Skip(Policy.BackupKeep))
+            {
+                try
+                {
+                    Directory.Delete(old, recursive: true);
+                    warnings.Add($"已按保留策略删除旧备份（保留最近 {Policy.BackupKeep} 份）：{old}");
+                }
+                catch (Exception ex)
+                {
+                    warnings.Add($"旧备份清理失败，请人工检查：{old}（{ex.Message}）");
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            warnings.Add($"备份保留清理失败（不影响本次写操作）：{ex.Message}");
         }
     }
 
@@ -1024,16 +1062,68 @@ public sealed class WorkerClient : IAsyncDisposable
                 ["lastError"] = lastError
             },
             ["policy"] = Policy.ToJson(),
-            ["support"] = new JsonObject
+            ["effectiveConfig"] = new JsonObject
             {
-                ["eplan"] = "真实 Worker 目标：EPLAN Electric P8 2022.0.3 + API Extension（net48 独立进程）",
-                ["deletePolicy"] = "本版无删除工具，删除类操作一律硬拒绝",
-                ["backupPolicy"] = "带 project_path 的写工具转发前自动备份工程目录，备份失败中止",
-                ["mockPolicy"] = "不静默回退 Mock：需 EPLAN_MCP_ALLOW_MOCK=1 或显式指向 mock 命名的 Worker；mock 全程标注"
-            }
+                ["transport"] = "stdio",
+                ["allowedRoots"] = JsonRead.Strings(Policy.AllowedRoots),
+                ["macroDirs"] = JsonRead.Strings(Policy.MacroDirs),
+                ["readOnly"] = Policy.ReadOnly,
+                ["allowMock"] = Policy.AllowMock,
+                ["workerPath"] = workerPath,
+                ["workerExplicit"] = explicitWorker,
+                ["timeoutSec"] = Policy.TimeoutSec,
+                ["maxQueue"] = Policy.MaxQueue,
+                ["maxInputKb"] = Policy.MaxInputKb,
+                ["auditLogPath"] = Policy.AuditLogPath,
+                ["envVars"] = new JsonObject
+                {
+                    ["EPLAN_MCP_ALLOWED_ROOTS"] = "工程白名单根（分号分隔）",
+                    ["EPLAN_MCP_MACRO_DIRS"] = "只读宏目录（分号分隔）",
+                    ["EPLAN_MCP_WORKER"] = "Worker 可执行文件路径",
+                    ["EPLAN_MCP_READ_ONLY"] = "1=只读，拒绝全部写工具",
+                    ["EPLAN_MCP_ALLOW_MOCK"] = "1=允许 MockWorker",
+                    ["EPLAN_MCP_TIMEOUT_SEC"] = "单次调用超时秒",
+                    ["EPLAN_MCP_MAX_QUEUE"] = "串行队列等待上限",
+                    ["EPLAN_MCP_AUDIT_LOG"] = "审计日志路径"
+                }
+            },
+            ["support"] = BuildSupportMatrix(handshake, mock),
+            ["deletePolicy"] = "本版无删除工具，删除类操作一律硬拒绝",
+            ["backupPolicy"] = "带 project_path 的写工具转发前自动备份工程目录，备份失败中止",
+            ["mockPolicy"] = "不静默回退 Mock：需 EPLAN_MCP_ALLOW_MOCK=1 或显式指向 mock 命名的 Worker；mock 全程标注"
         };
         if (error is not null) doc["error"] = error.ToJson();
         return doc;
+    }
+
+    /// <summary>
+    /// 版本支持矩阵：只有 EPLAN Electric P8 2022.0.3 经真机验证；
+    /// 其他版本明确标未验证，Worker 报告的版本与已验证版本不一致时给出警告，
+    /// 不假装兼容。
+    /// </summary>
+    private static JsonObject BuildSupportMatrix(JsonObject? handshake, bool mock)
+    {
+        var eplanVersion = JsonRead.GetString(handshake, "eplanVersion");
+        var verified = eplanVersion is not null
+                       && eplanVersion.StartsWith("2022.0.3", StringComparison.Ordinal);
+        var matrix = new JsonObject
+        {
+            ["verifiedEplanVersions"] = JsonRead.Strings(new[] { "2022.0.3" }),
+            ["verifiedSymbolLibraries"] = JsonRead.Strings(new[] { "GB_symbol", "SPECIAL" }),
+            ["requiredLicense"] = "EPLAN API Extension",
+            ["workerRuntime"] = ".NET Framework 4.8 x64（独立进程，引用本机 EPLAN 程序集）",
+            ["serverRuntime"] = ".NET 10（stdio）",
+            ["detectedEplanVersion"] = eplanVersion,
+            ["detectedVersionVerified"] = mock ? null : (JsonNode)JsonValue.Create(verified)
+        };
+        if (!mock && eplanVersion is not null && !verified)
+            matrix["versionWarning"] =
+                $"检测到 EPLAN 版本 {eplanVersion}，未经真机验证（已验证：2022.0.3）。"
+                + "符号库语义、API 签名和主数据格式可能不同，请先在沙盒工程验证再用于交付图。";
+        if (!mock && eplanVersion is null)
+            matrix["versionWarning"] =
+                "Worker 未报告 EPLAN 版本（可能尚未 Init 或 Worker 不可用）；已验证版本为 2022.0.3。";
+        return matrix;
     }
 
     public async ValueTask DisposeAsync()

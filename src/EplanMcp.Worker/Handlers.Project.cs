@@ -157,9 +157,24 @@ namespace EplanMcp.Worker
                         var files = Directory.GetFiles(root, ext, SearchOption.AllDirectories);
                         if (files.Length > 0)
                         {
-                            Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+                            // 优先 GB_bas001 国标模板（含 GB_symbol，起保停等模板依赖它）；
+                            // 其次 IEC_bas*，最后按名称排序。避免误选 EPLAN_Tutorial。
+                            Array.Sort(files, (a, b) =>
+                            {
+                                int Rank(string f)
+                                {
+                                    var n = Path.GetFileName(f);
+                                    if (n.StartsWith("GB_bas001", StringComparison.OrdinalIgnoreCase)) return 0;
+                                    if (n.StartsWith("GB_bas", StringComparison.OrdinalIgnoreCase)) return 1;
+                                    if (n.StartsWith("IEC_bas", StringComparison.OrdinalIgnoreCase)) return 2;
+                                    if (n.IndexOf("Tutorial", StringComparison.OrdinalIgnoreCase) >= 0) return 9;
+                                    return 5;
+                                }
+                                int c = Rank(a).CompareTo(Rank(b));
+                                return c != 0 ? c : string.Compare(a, b, StringComparison.OrdinalIgnoreCase);
+                            });
                             ResultUtil.Warn(warnings,
-                                "未传 template_path，使用自动找到的默认模板：" + files[0]);
+                                "未传 template_path，使用自动找到的默认模板（优先 GB_bas001）：" + files[0]);
                             return files[0];
                         }
                     }
@@ -194,22 +209,25 @@ namespace EplanMcp.Worker
             var linkPath = RequireProjectPath(policy, p);
             var limit = p.GetInt(1000, "limit");
             if (limit <= 0) limit = 1000;
+            var offset = p.GetInt(0, "offset");
+            if (offset < 0) offset = 0;
             return session.WithProject(linkPath, project =>
             {
                 var pages = new JArray();
                 var all = project.Pages ?? new Page[0];
-                foreach (var page in all)
-                {
-                    if (pages.Count >= limit) break;
-                    pages.Add(EplanHelpers.PageInfoJson(page));
-                }
+                for (var i = offset; i < all.Length && pages.Count < limit; i++)
+                    pages.Add(EplanHelpers.PageInfoJson(all[i]));
                 var r = ResultUtil.NewResult(warnings);
                 r["projectPath"] = linkPath;
                 r["pageCount"] = all.Length;
+                r["offset"] = offset;
+                r["limit"] = limit;
+                r["returnedCount"] = pages.Count;
                 r["pages"] = pages;
-                if (all.Length > pages.Count)
+                if (offset + pages.Count < all.Length)
                     ResultUtil.Warn(warnings,
-                        "页数 " + all.Length + " 超过 limit=" + limit + "，已截断。");
+                        "共 " + all.Length + " 页，本次 offset=" + offset
+                        + " 返回 " + pages.Count + " 页，尚有未返回页。");
                 return r;
             }, "project_list_pages");
         }
@@ -223,13 +241,46 @@ namespace EplanMcp.Worker
             var pageName = p.RequireString("page_name", "page_name", "pageName", "page", "name");
             var description = p.GetString("description", "page_description", "desc");
             var documentType = p.GetString("document_type", "documentType", "type");
-            if (!string.IsNullOrWhiteSpace(documentType)
-                && !string.Equals(documentType.Trim(), "Circuit", StringComparison.OrdinalIgnoreCase))
+            // 页面类型映射（枚举成员在 2022 DataModel 程序集中实测存在；
+            // Circuit 已真机验证，其余类型建页后请核对图框/报表行为）。
+            var docTypeName = "Circuit";
+            if (!string.IsNullOrWhiteSpace(documentType))
+            {
+                switch (documentType.Trim().ToLowerInvariant())
+                {
+                    case "circuit": case "schematic": case "原理图":
+                        docTypeName = "Circuit"; break;
+                    case "title": case "titlepage": case "封面": case "标题页":
+                        docTypeName = "TitlePage"; break;
+                    case "contents": case "toc": case "tableofcontents": case "目录":
+                        docTypeName = "TableOfContents"; break;
+                    case "terminal": case "terminaldiagram": case "端子图":
+                        docTypeName = "TerminalDiagram"; break;
+                    case "panel": case "panellayout": case "layout": case "布局图":
+                        docTypeName = "PanelLayout"; break;
+                    case "overview": case "概览":
+                        docTypeName = "Overview"; break;
+                    case "graphic": case "图形":
+                        docTypeName = "Graphic"; break;
+                    default:
+                        throw WorkerException.NotImplemented(
+                            "document_type=" + documentType + " 不支持。支持："
+                            + "circuit/schematic、title、contents/toc、terminal、"
+                            + "panel/layout、overview、graphic。",
+                            new JObject { ["documentType"] = documentType });
+                }
+            }
+            DocumentTypeManager.DocumentType docType;
+            try
+            {
+                docType = (DocumentTypeManager.DocumentType)Enum.Parse(
+                    typeof(DocumentTypeManager.DocumentType), docTypeName);
+            }
+            catch (Exception ex)
             {
                 throw WorkerException.NotImplemented(
-                    "document_type=" + documentType + " 暂未实现：v0.1 只支持 Circuit"
-                    + "（DocumentTypeManager.DocumentType.Circuit 已查证，其余枚举成员未查证）。",
-                    new JObject { ["documentType"] = documentType });
+                    "DocumentType 枚举无成员 " + docTypeName + "：" + ex.Message,
+                    new JObject { ["documentType"] = docTypeName });
             }
 
             // 解析形如 "=A+B/1" 的结构标识；纯页名则整段作页计数器。
@@ -258,14 +309,16 @@ namespace EplanMcp.Worker
                     SetPageProp(props, "PAGE_NOMINATIOMN", description, warnings);
 
                 // 构造即加入工程。
-                var page = new Page(project, DocumentTypeManager.DocumentType.Circuit, props);
+                var page = new Page(project, docType, props);
                 var r = ResultUtil.NewResult(warnings);
                 r["projectPath"] = linkPath;
                 r["page"] = EplanHelpers.PageInfoJson(page);
                 r["requestedPageName"] = pageName;
-                ResultUtil.Warn(warnings,
-                    "v0.1 页名映射：page_name 解析为结构标识(=功能分配/+位置) + PAGE_COUNTER，"
-                    + "description 写入 PAGE_NOMINATIOMN；实际 IdentifyingName 以返回 page 为准。");
+                r["documentType"] = docTypeName;
+                if (docTypeName != "Circuit")
+                    ResultUtil.Warn(warnings,
+                        "页面类型 " + docTypeName + " 枚举成员已查证但未经真机建页验证，"
+                        + "请核对图框与报表生成行为。");
                 return r;
             }, "page_create");
         }

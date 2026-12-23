@@ -65,8 +65,9 @@ internal sealed class MockWorker
         "page_create", "macro_search", "macro_insert_window", "macro_insert_page",
         "placeholder_set", "symbol_search", "function_place", "function_set_properties",
         "part_assign", "terminal_create", "plc_box_create", "cable_create",
-        "connection_generate", "connection_line_place", "renumber", "check_run", "report_update",
-        "export_pdf", "export_bom", "action_execute"
+        "connection_generate", "connection_line_place", "connection_symbol_place", "renumber", "check_run", "report_update",
+        "export_pdf", "export_bom", "action_execute",
+        "symbol_catalog", "drawing_validate", "circuit_start_stop", "function_find"
     };
 
     private static readonly (string Name, string Library, string Description)[] SymbolCatalog =
@@ -151,12 +152,17 @@ internal sealed class MockWorker
         "cable_create" => SimpleDeviceCreate(p, "IEC_cable", "cable"),
         "connection_generate" => ConnectionGenerate(p),
         "connection_line_place" => ConnectionLinePlace(p),
+        "connection_symbol_place" => ConnectionSymbolPlace(p),
         "renumber" => Renumber(p),
         "check_run" => CheckRun(p),
         "report_update" => ReportUpdate(p),
         "export_pdf" => Export(p, "pdf"),
         "export_bom" => Export(p, "bom"),
         "action_execute" => ActionExecute(p),
+        "symbol_catalog" => SymbolCatalogTool(p),
+        "drawing_validate" => DrawingValidate(p),
+        "circuit_start_stop" => CircuitStartStop(p),
+        "function_find" => FunctionFind(p),
         _ => throw new MockError("NOT_IMPLEMENTED",
             $"MockWorker 未实现方法：{method}。可用方法：{string.Join("、", Methods)}")
     };
@@ -169,7 +175,7 @@ internal sealed class MockWorker
         ["mode"] = "mock",
         ["mock"] = true,
         ["product"] = "eplan-mcp",
-        ["version"] = "0.1.0",
+        ["version"] = "0.2.0",
         ["eplanVersion"] = "2022.0.3 (mock)",
         ["tools"] = Strings(Methods),
         ["policy"] = new JsonObject
@@ -185,7 +191,7 @@ internal sealed class MockWorker
         ["mock"] = true,
         ["mode"] = "mock",
         ["product"] = "eplan-mcp",
-        ["version"] = "0.1.0",
+        ["version"] = "0.2.0",
         ["protocolVersion"] = 1,
         ["eplanVersion"] = "2022.0.3 (mock)",
         ["tools"] = Strings(Methods),
@@ -589,6 +595,22 @@ internal sealed class MockWorker
         };
     }
 
+
+    private JsonObject ConnectionSymbolPlace(JsonObject p)
+    {
+        var project = RequireProject(p);
+        var page = RequirePage(project, p);
+        return new JsonObject
+        {
+            ["mock"] = true,
+            ["projectPath"] = project.ProjectPath,
+            ["page"] = page.Name,
+            ["symbolName"] = GetString(p, "symbol_name", "symbolName"),
+            ["library"] = GetString(p, "library") ?? "SPECIAL",
+            ["createdVia"] = "SymbolReference.Create(Page,SymbolVariant) (mock)"
+        };
+    }
+
     private JsonObject Renumber(JsonObject p)
     {
         var project = RequireProject(p);
@@ -749,6 +771,93 @@ internal sealed class MockWorker
             .Select(char.ToLowerInvariant).ToArray());
 
     // ---------- JSON 形状 ----------
+
+    private static JsonObject SymbolCatalogTool(JsonObject p)
+    {
+        var entries = new JsonArray
+        {
+            new JsonObject { ["key"]="breaker_3p", ["symbol"]="FA3", ["library"]="GB_symbol", ["mock"]=true },
+            new JsonObject { ["key"]="contactor_main_no", ["symbol"]="SL", ["library"]="GB_symbol", ["mock"]=true },
+            new JsonObject { ["key"]="coil", ["symbol"]="K", ["library"]="GB_symbol", ["mock"]=true },
+            new JsonObject { ["key"]="pushbutton_no", ["symbol"]="SSD", ["library"]="GB_symbol", ["mock"]=true },
+            new JsonObject { ["key"]="pushbutton_nc", ["symbol"]="SOD", ["library"]="GB_symbol", ["mock"]=true },
+            new JsonObject { ["key"]="thermal_3p", ["symbol"]="FT3", ["library"]="GB_symbol", ["mock"]=true },
+            new JsonObject { ["key"]="motor_3ph", ["symbol"]="M3", ["library"]="GB_symbol", ["mock"]=true }
+        };
+        return new JsonObject { ["mock"]=true, ["entries"]=entries, ["count"]=entries.Count };
+    }
+
+    private JsonObject DrawingValidate(JsonObject p)
+    {
+        var project = RequireProject(p);
+        var issues = new JsonArray();
+        var hasPower = project.Pages.SelectMany(pg => pg.Functions)
+            .Any(f => f.SymbolName == "BP" || f.SymbolName == "X"
+                || f.DeviceTag.Contains("L1"));
+        if (!hasPower)
+            issues.Add(new JsonObject { ["severity"]="error", ["code"]="NO_POWER_INFEED",
+                ["message"]="无进电（mock）" });
+        var allFns = project.Pages.SelectMany(pg => pg.Functions).ToList();
+        var bound = allFns.Count(f => !string.IsNullOrWhiteSpace(f.PartNumber));
+        return new JsonObject { ["mock"]=true, ["projectPath"]=project.ProjectPath,
+            ["issueCount"]=issues.Count, ["passed"]=issues.Count==0, ["issues"]=issues,
+            ["partBinding"]=new JsonObject { ["mainFunctionCount"]=allFns.Count,
+                ["boundCount"]=bound, ["unboundCount"]=allFns.Count-bound } };
+    }
+
+    private JsonObject FunctionFind(JsonObject p)
+    {
+        var project = RequireProject(p);
+        var query = GetString(p, "query", "device_tag", "tag");
+        var found = new JsonArray();
+        var total = 0;
+        foreach (var page in project.Pages)
+            foreach (var f in page.Functions)
+            {
+                if (!string.IsNullOrWhiteSpace(query)
+                    && (f.DeviceTag + " " + f.SymbolName)
+                        .IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0)
+                    continue;
+                total++;
+                found.Add(new JsonObject
+                {
+                    ["page"] = page.Name,
+                    ["identDeviceTag"] = f.DeviceTag,
+                    ["symbolName"] = f.SymbolName,
+                    ["location"] = new JsonObject { ["x"] = f.X, ["y"] = f.Y },
+                    ["hasBoundPart"] = !string.IsNullOrWhiteSpace(f.PartNumber)
+                });
+            }
+        return new JsonObject { ["mock"]=true, ["projectPath"]=project.ProjectPath,
+            ["query"]=query, ["totalMatched"]=total, ["count"]=found.Count,
+            ["truncated"]=false, ["functions"]=found };
+    }
+
+    private JsonObject CircuitStartStop(JsonObject p)
+    {
+        var project = RequireProject(p);
+        var pageName = GetString(p, "page_name", "pageName") ?? "+EAA/2";
+        var page = FindPage(project, pageName);
+        if (page is null)
+        {
+            page = new MockPage { Name = pageName, Description = "起保停电路（mock）" };
+            project.Pages.Add(page);
+        }
+        if (page.Functions.Count > 0)
+            throw new MockError("VALIDATION_ERROR", $"页 {pageName} 已有功能，拒绝叠画（mock）。");
+        var parts = new[]
+        {
+            ("L1","BP"),("L2","BP"),("L3","BP"),("-QF1","FA3"),
+            ("-KM1","SL"),("-KM1","SL"),("-KM1","SL"),("-FR1","FT3"),
+            ("U","BP"),("V","BP"),("W","BP"),("-M1","M3"),("-PE","ERDE"),
+            ("L","BP"),("-SB1","SOD"),("-SB2","SSD"),("-KM1","S"),
+            ("-FR1","O"),("-KM1","K"),("N","BP")
+        };
+        foreach (var (tag, sym) in parts)
+            page.Functions.Add(new MockFunction { DeviceTag=tag, SymbolName=sym, Library="GB_symbol" });
+        return new JsonObject { ["mock"]=true, ["projectPath"]=project.ProjectPath,
+            ["page"]=PageJson(page), ["placedCount"]=parts.Length };
+    }
 
     private static JsonObject PageJson(MockPage page) => new()
     {

@@ -172,7 +172,7 @@ public sealed class EplanTools
         }, ct);
 
     [McpServerTool(Name = "eplan_macro_insert_window", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true),
-     Description("【R1 可逆写】把窗口宏（.ema/.ems）插入指定页的 (x,y) 位置，variant 为宏变量（默认 0）。macro_path 必须在白名单或宏目录内。转发前自动备份工程。只读模式下拒绝。")]
+     Description("【R1 可逆写】把窗口宏（.ema/.ems）插入指定页的 (x,y) 位置，variant 为宏变量（默认 0），coordinate_mode=relative（默认）/absolute。macro_path 必须在白名单或宏目录内。返回插入前后 placements 与新增功能标识回读。转发前自动备份工程。只读模式下拒绝。")]
     public Task<string> MacroInsertWindow(
         [Description("工程绝对路径")] string project_path,
         [Description("目标页名")] string page_name,
@@ -180,6 +180,7 @@ public sealed class EplanTools
         [Description("插入点 X 坐标（mm），默认 0")] double x = 0,
         [Description("插入点 Y 坐标（mm），默认 0")] double y = 0,
         [Description("宏变量编号，默认 0")] int variant = 0,
+        [Description("坐标模式 relative/absolute，默认 relative")] string coordinate_mode = "relative",
         CancellationToken ct = default)
         => RunAsync("eplan_macro_insert_window", "macro_insert_window", "R1", false, () =>
         {
@@ -192,14 +193,20 @@ public sealed class EplanTools
             p["x"] = Validate.Coordinate(x, "x");
             p["y"] = Validate.Coordinate(y, "y");
             p["variant"] = Validate.Variant(variant);
+            var mode = (coordinate_mode ?? "relative").Trim().ToLowerInvariant();
+            if (mode is not ("relative" or "absolute"))
+                throw EplanErrorException.Validation(
+                    "coordinate_mode 只支持 relative/absolute：" + coordinate_mode);
+            p["coordinate_mode"] = mode;
             return p;
         }, ct);
 
     [McpServerTool(Name = "eplan_macro_insert_page", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true),
-     Description("【R1 可逆写】把页宏（.emp）作为新页插入工程，variant 为宏变量（默认 0）。macro_path 必须在白名单或宏目录内。转发前自动备份工程。只读模式下拒绝。")]
+     Description("【R1 可逆写】把页宏（.emp）插入工程，page_name 为目标页（必填，Worker 需要目标页），variant 为宏变量（默认 0）。macro_path 必须在白名单或宏目录内。转发前自动备份工程。只读模式下拒绝。")]
     public Task<string> MacroInsertPage(
         [Description("工程绝对路径")] string project_path,
         [Description("页宏文件绝对路径（.emp，白名单或宏目录内）")] string macro_path,
+        [Description("目标页名")] string page_name,
         [Description("宏变量编号，默认 0")] int variant = 0,
         CancellationToken ct = default)
         => RunAsync("eplan_macro_insert_page", "macro_insert_page", "R1", false, () =>
@@ -209,6 +216,7 @@ public sealed class EplanTools
             var macro = Policy.CheckMacroPath(macro_path, "macro_path");
             Validate.Extension(macro, "macro_path", ".emp");
             p["macro_path"] = macro;
+            p["page_name"] = Validate.PageName(page_name, "page_name");
             p["variant"] = Validate.Variant(variant);
             return p;
         }, ct);
@@ -294,7 +302,7 @@ public sealed class EplanTools
         }, ct);
 
     [McpServerTool(Name = "eplan_function_set_properties", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = true),
-     Description("【R1 可逆写】设置页上功能属性。定位二选一：device_tag，或 page_name+x+y 坐标（无标识元件用后者）。properties_json 为 JSON 对象字符串 {属性名: 值}；特殊键 device_tag 写设备标识符。转发前自动备份工程。只读模式下拒绝。")]
+     Description("【R1 可逆写】设置页上功能属性。定位二选一：device_tag，或 page_name+x+y 坐标（无标识元件用后者）。properties_json 为 JSON 对象字符串 {属性名: 值}；特殊键 device_tag 写设备标识符（同时补显示名与标识属性放置）；visible_name 直写显示名；ensure_display=true 只确保标识图面显示；contact_image=none|in_path|on_component 控制触点映像（none 防页底堆叠）。转发前自动备份工程。只读模式下拒绝。")]
     public Task<string> FunctionSetProperties(
         [Description("工程绝对路径")] string project_path,
         [Description("页名")] string page_name,
@@ -469,22 +477,55 @@ public sealed class EplanTools
             return p;
         }, ct);
 
+
+    [McpServerTool(Name = "eplan_connection_symbol_place", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true),
+     Description("【R1 可逆写】放置连接符号（SPECIAL 库 T 节点/转角，如 TLRU/TOUR）做真逻辑分支，经 SymbolReference.Create 放置（连接符号不是 Function，function_place 会报 S063085）。放后跑 eplan_connection_generate 并核对红线。转发前自动备份工程。只读模式下拒绝。")]
+    public Task<string> ConnectionSymbolPlace(
+        [Description("工程绝对路径")] string project_path,
+        [Description("页名")] string page_name,
+        [Description("连接符号名，例如 TLRU / TOUR（先用 eplan_symbol_search 查 SPECIAL 库）")] string symbol_name,
+        [Description("放置点 X 坐标（mm），须与相邻连接点对齐")] double x,
+        [Description("放置点 Y 坐标（mm），须与相邻连接点对齐")] double y,
+        [Description("可选：符号库名，默认 SPECIAL")] string? library = null,
+        [Description("符号变量编号，默认 0")] int variant = 0,
+        CancellationToken ct = default)
+        => RunAsync("eplan_connection_symbol_place", "connection_symbol_place", "R1", false, () =>
+        {
+            Policy.CheckWritable("eplan_connection_symbol_place", "R1");
+            var p = ProjectParams(project_path);
+            p["page_name"] = Validate.PageName(page_name, "page_name");
+            p["symbol_name"] = Validate.OptionalText(symbol_name, "symbol_name", 128)
+                ?? throw EplanErrorException.Validation("symbol_name 不能为空。",
+                    new JsonObject { ["field"] = "symbol_name" });
+            if (Validate.OptionalText(library, "library", 128) is { } l) p["library"] = l;
+            p["variant"] = variant;
+            p["x"] = Validate.Coordinate(x, "x");
+            p["y"] = Validate.Coordinate(y, "y");
+            return p;
+        }, ct);
+
     [McpServerTool(Name = "eplan_renumber", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = true),
-     Description("【R2 结构写】对工程重新编号（设备/端子/电缆等，scope 可选：devices/pages/terminals，不填默认 devices（terminals 目前返回 NOT_IMPLEMENTED））。会改动已有标识，转发前自动备份工程，备份路径见信封 backupPath。只读模式下拒绝。")]
+     Description("【R2 结构写】对工程重新编号（scope：devices/pages/terminals，默认 devices；terminals 用 Renumber.Terminals Project 版）。scheme 为编号方案名（空是否等同默认官方未明文，抛 InvalidScheme 时传方案名）；start/increment 起始值/步长。会改动已有标识，转发前自动备份。只读模式下拒绝。")]
     public Task<string> Renumber(
         [Description("工程绝对路径")] string project_path,
         [Description("可选：编号范围 devices / pages / terminals，默认 devices")] string? scope = null,
+        [Description("可选：编号方案名")] string? scheme = null,
+        [Description("起始值，默认 1")] int start = 1,
+        [Description("步长，默认 1")] int increment = 1,
         CancellationToken ct = default)
         => RunAsync("eplan_renumber", "renumber", "R2", false, () =>
         {
             Policy.CheckWritable("eplan_renumber", "R2");
             var p = ProjectParams(project_path);
             if (Validate.OptionalText(scope, "scope", 64) is { } s) p["scope"] = s;
+            if (Validate.OptionalText(scheme, "scheme", 128) is { } sc) p["scheme"] = sc;
+            p["start"] = start;
+            p["increment"] = increment;
             return p;
         }, ct);
 
     [McpServerTool(Name = "eplan_check_run", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = true),
-     Description("【R0 只读】运行工程检查（scheme 为检查方案名，可选），返回结构化消息（错误/警告计数与明细）。检查不改工程，不做写前备份；即使 Worker 侧写消息日志也按 R0 处理。")]
+     Description("【R0 只读】运行工程检查（scheme 为检查方案名，可选），VerifyProject 后回读 PrjMessagesCollection 消息清单（category/group/id/text 计数与明细）。检查不改工程，不做写前备份。")]
     public Task<string> CheckRun(
         [Description("工程绝对路径")] string project_path,
         [Description("可选：检查方案名")] string? scheme = null,
@@ -528,7 +569,7 @@ public sealed class EplanTools
         }, ct);
 
     [McpServerTool(Name = "eplan_export_bom", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = true),
-     Description("【R1 可逆写】导出部件清单（BOM）到 output_path（.csv/.xlsx/.xls/.xml/.txt/.tsv，白名单内绝对路径）。转发前自动备份工程。只读模式下拒绝。")]
+     Description("【R1 可逆写】导出部件清单（BOM）到 output_path（.csv/.xml，PartsService.Format 仅此两种，白名单内绝对路径）。转发前自动备份工程。只读模式下拒绝。")]
     public Task<string> ExportBom(
         [Description("工程绝对路径")] string project_path,
         [Description("输出文件绝对路径（白名单内）")] string output_path,
@@ -538,8 +579,72 @@ public sealed class EplanTools
             Policy.CheckWritable("eplan_export_bom", "R1");
             var p = ProjectParams(project_path);
             var output = Policy.CheckPath(output_path, "output_path");
-            Validate.Extension(output, "output_path", ".csv", ".xlsx", ".xls", ".xml", ".txt", ".tsv");
+            Validate.Extension(output, "output_path", ".csv", ".xml");
             p["output_path"] = output;
+            return p;
+        }, ct);
+
+    // ================= 符号语义 / 图纸校验 / 电路模板 =================
+
+    [McpServerTool(Name = "eplan_symbol_catalog", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = true),
+     Description("【R0 只读】常用器件符号语义目录：断路器 FA3、接触器主触点 SL、线圈 K、按钮 SSD/SOD、热继 FT3、电机 M3、进电端子/电位点、T 节点等正确符号/库/极数/避坑。画图选符号前先查，不要按符号名猜（S 是辅助触点不是主触点，SSN 是凸轮开关不是按钮）。query 可选过滤。")]
+    public Task<string> SymbolCatalog(
+        [Description("可选：关键词过滤，例如 接触器 / KM / button")] string? query = null,
+        CancellationToken ct = default)
+        => RunAsync("eplan_symbol_catalog", "symbol_catalog", "R0", true, () =>
+        {
+            var p = new JsonObject();
+            if (Validate.OptionalText(query, "query", 128) is { } q) p["query"] = q;
+            return p;
+        }, ct);
+
+    [McpServerTool(Name = "eplan_drawing_validate", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = true),
+     Description("【R0 只读】图纸校验：查进电缺失（认BP箭头中断点命名L1/L2/L3/L/N）、自锁并联范围（只并SB2不跨SB1）、熔断器符号、同名标识同符号跨页重复、标识未显示/+-前缀、错选符号（S当主触点/SSN当按钮/FTR当热继/Q3当断路器）、触点映像页底堆叠、未连接引脚（逻辑连接为准）、页底异常堆叠、同坐标重叠/负坐标，返回结构化问题清单和 partBinding 部件绑定汇总。画完图先跑 connection_generate 再校验。page_name 可选只查一页；require_parts=true 时未绑定部件的主功能逐个报 UNBOUND_PART。")]
+    public Task<string> DrawingValidate(
+        [Description("工程绝对路径")] string project_path,
+        [Description("可选：只校验指定页")] string? page_name = null,
+        [Description("可选：true 时未绑定部件报 warning，默认 false 只汇总")] bool require_parts = false,
+        CancellationToken ct = default)
+        => RunAsync("eplan_drawing_validate", "drawing_validate", "R0", true, () =>
+        {
+            var p = ProjectParams(project_path);
+            if (Validate.OptionalText(page_name, "page_name", 256) is { } pg) p["page_name"] = pg;
+            if (require_parts) p["require_parts"] = true;
+            return p;
+        }, ct);
+
+    [McpServerTool(Name = "eplan_circuit_start_stop", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true),
+     Description("【R1 可逆写】一键生成干净起保停页：进电/出点红色箭头中断点BP(L1/L2/L3进、U/V/W出、控制L/N)、QF(FA3)→KM主触点(3×SL同标识)→FR(FT3)→M(M3)、SB1停止(SOD)→SB2启动(SSD)矩形支路并联KM自锁(S)→FR辅助(O)→KM线圈(K)，线圈回路无保险，标识干净显示，触点映像关闭，生成连接。页不存在自动建，已有功能拒绝叠画。转发前自动备份。")]
+    public Task<string> CircuitStartStop(
+        [Description("工程绝对路径")] string project_path,
+        [Description("页名，默认 +EAA/2")] string page_name = "+EAA/2",
+        [Description("原点偏移 X，默认 0")] double x = 0,
+        [Description("原点偏移 Y，默认 0")] double y = 0,
+        CancellationToken ct = default)
+        => RunAsync("eplan_circuit_start_stop", "circuit_start_stop", "R1", false, () =>
+        {
+            Policy.CheckWritable("eplan_circuit_start_stop", "R1");
+            var p = ProjectParams(project_path);
+            p["page_name"] = Validate.PageName(page_name, "page_name");
+            p["x"] = Validate.Coordinate(x, "x");
+            p["y"] = Validate.Coordinate(y, "y");
+            return p;
+        }, ct);
+
+    [McpServerTool(Name = "eplan_function_find", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = true),
+     Description("【R0 只读】在既有工程里按设备标识/符号名定位功能：返回页、坐标、符号、主功能标记、部件引用。query 为空列全部（limit 截断），page_name 可选限定页。编辑既有工程前先用它确认对象。")]
+    public Task<string> FunctionFind(
+        [Description("工程绝对路径")] string project_path,
+        [Description("可选：设备标识或符号名关键词，如 KM1 / FA3")] string? query = null,
+        [Description("可选：只查指定页")] string? page_name = null,
+        [Description("返回上限，默认 200")] int limit = 200,
+        CancellationToken ct = default)
+        => RunAsync("eplan_function_find", "function_find", "R0", true, () =>
+        {
+            var p = ProjectParams(project_path);
+            if (Validate.OptionalText(query, "query", 256) is { } q) p["query"] = q;
+            if (Validate.OptionalText(page_name, "page_name", 256) is { } pg) p["page_name"] = pg;
+            p["limit"] = Validate.Limit(limit);
             return p;
         }, ct);
 

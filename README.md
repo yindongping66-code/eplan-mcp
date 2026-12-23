@@ -1,4 +1,4 @@
-# EPLAN 自动画图 MCP（eplan-mcp）v0.1.0
+# EPLAN 自动画图 MCP（eplan-mcp）v0.2.0
 
 基于 EPLAN 官方 API（Electric P8 2022.0.3，API Extension 授权）控制 EPLAN 自动画图的
 **本地 stdio MCP Server**，供本机 agent（Claude Code / Codex 等支持 MCP 的 Host）直接使用：
@@ -33,9 +33,10 @@ irm https://raw.githubusercontent.com/yindongping66-code/eplan-mcp/main/install.
 
 手动构建/配置见下「本地使用」。
 
-> v0.1 是基础版：离线 Worker 优先，不做 GUI/Add-in 实时控制。已在真实 EPLAN Electric P8
-> 2022.0.3 上验证：建工程/建页/搜插宏/放符号/设设备标识/生成连接/导出 PDF 均跑通，
-> 并已用 GB 国标模板逐元件画出电机直接启动回路。已知 gap 见下。
+> v0.2.0（29 工具）：离线 Worker 优先，不做 GUI/Add-in 实时控制。已在真实 EPLAN Electric P8
+> 2022.0.3 上验证：建工程/建页/搜插宏/放符号/设设备标识/生成连接/检查/导出 PDF/BOM 均跑通；
+> 起保停模板（进电红色箭头、三极 KM、自锁、PE 接地）drawing_validate 0 error / 0 warning、
+> check_run 0 error。已知 gap 见下。
 
 ## 架构
 
@@ -117,49 +118,66 @@ dotnet build src\EplanMcp.Worker -c Release
 `EPLAN_MCP_WORKER` 不设时 Server 在自身同目录找 `EplanMcp.Worker.exe`。
 配好后先让 agent 调 `eplan_capabilities` 确认 `mode=real`、版本与白名单，再开始画图。
 
-## 工具（24 个，命名 eplan_*）
+## 工具（29 个，命名 eplan_*）
 
 风险：R0 只读；R1 可逆写（写前自动备份工程目录）；R2 结构写（同样备份）。
 
 | 工具 | 风险 | 说明 | 状态 |
 |---|---|---|---|
-| eplan_capabilities | R0 | 版本/授权/程序集探测、Init 状态 | ✅ 授权模块清单无官方 API，标 gap；Init 成功即证明 API 授权可用 |
+| eplan_capabilities | R0 | 版本/授权/程序集探测、Init 状态 | ✅ licenseModules 经 License.GetLicenseModules 枚举 |
 | eplan_project_create | R1 | 用模板（.zw9/.ept/.zw1）新建工程；无模板自动搜公共数据目录 | ✅ |
 | eplan_project_open_info | R0 | 打开工程读基本信息 | ✅ |
 | eplan_project_list_pages | R0 | 列页（分页） | ✅ |
-| eplan_page_create | R1 | 建页，解析 `=A+B/1` 结构标识 | ✅ 仅 Circuit 原理图页，其余类型 NOT_IMPLEMENTED |
+| eplan_page_create | R1 | 建页，解析 `=A+B/1` 结构标识 | ✅ circuit/title/contents/terminal/panel/overview/graphic（非 Circuit 未真机验证，warnings 注明） |
 | eplan_macro_search | R0 | 扫描白名单/宏目录下 .ema/.emp | ✅ 文件系统扫描（无官方枚举 API） |
-| eplan_macro_insert_window | R1 | 插窗口宏到指定页坐标 | ✅ 坐标为相对（MoveKind.Relative），warnings 注明 |
+| eplan_macro_insert_window | R1 | 插窗口宏到指定页坐标 | ✅ coordinate_mode relative/absolute，返回新增功能标识回读 |
 | eplan_macro_insert_page | R1 | 插页宏 | ✅ 覆盖语义 bool 未查证，warnings 注明 |
-| eplan_placeholder_set | R1 | 占位符值集/变量赋值 | ⚠️ valueSet 反射 ApplyRecord；变量赋值找不到明确方法则 NOT_IMPLEMENTED |
+| eplan_placeholder_set | R1 | 占位符值集/变量赋值 | ✅ PlaceHolder.SetValue(record,var)+ApplyRecord 强类型 |
 | eplan_symbol_search | R0 | 枚举工程符号库符号 / 扫 .slk | ✅ 带 project_path 时枚举库内符号 |
 | eplan_function_place | R1 | 按符号名放置功能、设设备标识 | ✅ |
-| eplan_function_set_properties | R1 | 反射设功能属性，逐项报告 | ✅ |
-| eplan_part_assign | R1 | 给功能分配部件号 | ✅ |
-| eplan_terminal_create | R1 | 建端子排+端子 | ✅ 无符号名时按关键词枚举选符号并注明 |
-| eplan_plc_box_create | R1 | 建 PLC 盒（EPLAN 类名 PLC） | ✅ 同上 |
-| eplan_cable_create | R1 | 建电缆定义 | ✅ 同上 |
+| eplan_function_set_properties | R1 | 反射设功能属性，逐项报告；特殊键 device_tag/visible_name/ensure_display/contact_image | ✅ 标识显示干净化（-QF1 非 +-QF1）；contact_image=none 防页底堆叠 |
+| eplan_part_assign | R1 | 给功能分配部件号 | ✅ 写入后回读验证 partVerified；真实部件号须来自用户部件库 |
+| eplan_terminal_create | R1 | 建端子排+端子 | ✅ 无符号名走目录已实测符号 X，不按关键词猜 |
+| eplan_plc_box_create | R1 | 建 PLC 盒（EPLAN 类名 PLC） | ✅ 无符号名走目录 PLC_CBOX |
+| eplan_cable_create | R1 | 建电缆定义 | ⚠️ 无已实测目录符号，必须显式传 symbol_name |
 | eplan_connection_generate | R1 | 生成/重建连接 | ✅ |
-| eplan_renumber | R2 | 设备/页/端子编号 | ⚠️ devices 反射调用；pages 签名确认后才调；terminals NOT_IMPLEMENTED |
-| eplan_check_run | R0 | 检查运行 | ⚠️ 执行检查，消息清单未回读（API 未查证） |
+| eplan_renumber | R2 | 设备/页/端子编号 | ✅ terminals=Renumber.Terminals(Project 版)；scheme/start/increment 可传 |
+| eplan_check_run | R0 | 检查运行+消息回读 | ✅ VerifyProject+PrjMessagesCollection |
 | eplan_report_update | R1 | 更新/生成报表 | ✅ |
 | eplan_export_pdf | R1 | 导出工程 PDF，校验输出文件 | ✅ |
-| eplan_export_bom | R1 | 导出部件清单 | ⚠️ PartsService 反射试→Action fallback→不行 NOT_IMPLEMENTED |
+| eplan_export_bom | R1 | 导出部件清单（.csv/.xml） | ✅ PartsService.Format 强类型 + bomIntegrity 完整性汇总 |
 | eplan_action_execute | R2 | 执行白名单 Action | ✅ 白名单+注入防护 |
-| eplan_connection_line_place | R1 | 画连接线折线（图形线） | ⚠️ 图形线不生成逻辑连接；真逻辑分支需连接符号放置（待实现，SPECIAL 库 T 节点/转角） |
+| eplan_connection_line_place | R1 | 画连接线折线（图形线） | ⚠️ 图形线不生成逻辑连接；真逻辑分支用下行连接符号 |
+| eplan_connection_symbol_place | R1 | 放 SPECIAL 连接符号（TLRU/TOUR 等 T 节点/转角）做真逻辑分支 | ✅ 真机验证自锁红线逻辑连接 |
+| eplan_symbol_catalog | R0 | 常用器件符号语义目录（正确符号/库/极数/避坑） | 🆕 画图选符号先查；S 是辅助触点、主触点用 SL、按钮 SSD/SOD、热继 FT3、断路器 FA3 |
+| eplan_drawing_validate | R0 | 图纸校验（进电/自锁范围/跨页同名/标识显示/错选符号/触点映像/未连接引脚/重叠越界） | ✅ 结构化问题清单 + partBinding 汇总，require_parts 可选报未绑定 |
+| eplan_circuit_start_stop | R1 | 一键生成干净起保停页（红色箭头进电/出点+三极KM+矩形自锁+PE接地） | ✅ 页已有功能拒绝叠画，真机 0 error |
+| eplan_function_find | R0 | 按标识/符号名定位既有功能（页/坐标/符号/主功能/部件引用） | 🆕 编辑既有工程前先定位 |
 
 实现不了或 API 未查证的路径一律返回结构化 `NOT_IMPLEMENTED` 错误或 warnings 说明，
 不假装成功。未查证签名清单见 [docs/API签名查证摘要.md](docs/API签名查证摘要.md)（16 项，含官方文档 URL）。
 
 ### 已知 gap（真机验证后）
 
-- **连接符号逻辑连接**：图形线（Graphics.Line）换图层也不生成逻辑连接；并联支路等
-  真逻辑分支需放置 SPECIAL 库连接符号（T 节点/转角），现有 function_place 放这类符号
-  报 S063085，连接符号放置路径待实现。
-- **设备标识显示**：标识已可写入并回读（FunctionBase.Name），但 PDF 上文字不显示
-  （只有交叉引用），属性放置显示开关待修。
-- **部件库**：依赖用户自有部件库；无自建库时部件分配只能用示例库或占位。
-- 占位符变量赋值、端子编号、check_run 消息回读、export_bom、授权模块枚举仍为部分实现。
+- **部件库**：依赖用户自有部件库；当前验证环境只有 EPLAN 示例部件库，
+  图纸设备未绑定真实部件号，BOM 不是可采购清单。`eplan_part_assign`
+  会回读校验部件引用，`eplan_drawing_validate` 可查未绑定部件，
+  但真实部件号必须来自用户部件库，本工具不编造。
+- **版本范围**：只真机验证 EPLAN Electric P8 2022.0.3 + GB_symbol/SPECIAL
+  符号库；其他版本/符号库未经验证，`eplan_capabilities` 的 support
+  矩阵会明确标注并在版本不一致时警告。
+- **页面类型**：`eplan_page_create` 支持 circuit/title/contents/
+  terminal/panel/overview/graphic；非 Circuit 类型枚举已查证但
+  未经真机建页验证，warnings 会注明。
+- **宏语义**：窗口宏支持 coordinate_mode relative/absolute
+  （默认 relative）；页宏覆盖 bool 语义未完全查证，warnings
+  会注明；宏搜索为文件系统扫描，不解析 `$(MD_MACROS)`。
+- **电路模板**：目前只有起保停一个一键模板；其他电路需用基础工具
+  组合，并先查 `eplan_symbol_catalog` 选已实测符号。
+- **删除**：本版无删除工具，删除类操作硬拒绝；试错页请在沙盒工程
+  隔离，不要留在交付工程里。
+- 一键安装脚本已加 SHA256 校验与失败分类提示，但尚未在干净
+  Windows 上完整实测；首次安装请按脚本输出核对 capabilities。
 
 ## 安全边界
 
@@ -169,6 +187,7 @@ dotnet build src\EplanMcp.Worker -c Release
   （默认 EPLAN 自带宏目录），模板另允许 EPLAN 公共数据目录（只读）。
 - **写前自动备份**：带 project_path 的写工具转发前把工程目录复制到 `<工程>.backup-<时间戳>`，
   备份失败中止操作（`BACKUP_FAILED`），不转发。project_create 与只读工具不备份。
+  每工程只保留最近 20 份备份（`EPLAN_MCP_BACKUP_KEEP` 可调，0=不限），旧备份删除会在 warnings 列明。
 - **删除硬拒绝**：本版无删除工具；Action 白名单只放行 export/print/check/renumber/
   generateconnections/updatereports/compressproject/backupproject 前缀，其余 `POLICY_DENIED`。
 - **不暴露任意脚本执行**：没有 script/eval 工具；Action 参数键值做注入校验。
@@ -189,6 +208,8 @@ dotnet build src\EplanMcp.Worker -c Release
   [tests/smoke-server-mock.log](tests/smoke-server-mock.log)。
 - Worker（net48）：引用本机 EPLAN 程序集构建（见上「本地使用」）；无 EPLAN 的机器
   上构建会因缺引用失败，属预期。
+- 真机回归：Windows 上 `python tests/regression-real.py` 新建沙盒工程跑
+  capabilities→起保停→校验→检查→定位→导出全链路；CI 自动跑 Mock 冒烟。
 
 ## 目录
 

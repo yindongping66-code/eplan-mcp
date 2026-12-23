@@ -7,7 +7,7 @@ namespace EplanMcp.Server;
 ///
 /// 内部协议（Server ↔ Worker/MockWorker，逐行 JSON-RPC 2.0 over stdin/stdout）：
 /// - 握手方法 "handshake" 返回 {protocolVersion:1, mode:"real"|"mock", mock:bool,
-///   product:"eplan-mcp", version:"0.1.0", eplanVersion:string|null,
+///   product:"eplan-mcp", version:"0.2.0", eplanVersion:string|null,
 ///   tools:[方法名...], policy:{...}}。
 /// - 业务方法名 = 工具名去掉 eplan_ 前缀（如 capabilities、project_create、page_create），
 ///   params 为 JSON 对象，result 为 JSON 对象；错误用 JSON-RPC error，
@@ -21,12 +21,12 @@ namespace EplanMcp.Server;
 /// </summary>
 public static class EplanContract
 {
-    public const string ProductVersion = "0.1.0";
+    public const string ProductVersion = "0.2.0";
     public const int ProtocolVersion = 1;
     public const string ServerName = "eplan-mcp";
     public const string Product = "eplan-mcp";
 
-    /// <summary>MCP 工具名清单（24 个）。Worker 方法名 = 去掉 eplan_ 前缀。</summary>
+    /// <summary>MCP 工具名清单（29 个）。Worker 方法名 = 去掉 eplan_ 前缀。</summary>
     public static readonly string[] ToolNames =
     {
         "eplan_capabilities",
@@ -37,10 +37,12 @@ public static class EplanContract
         "eplan_symbol_search", "eplan_function_place", "eplan_function_set_properties",
         "eplan_part_assign",
         "eplan_terminal_create", "eplan_plc_box_create", "eplan_cable_create",
-        "eplan_connection_generate", "eplan_connection_line_place", "eplan_renumber", "eplan_check_run",
+        "eplan_connection_generate", "eplan_connection_line_place", "eplan_connection_symbol_place", "eplan_renumber", "eplan_check_run",
         "eplan_report_update",
         "eplan_export_pdf", "eplan_export_bom",
-        "eplan_action_execute"
+        "eplan_action_execute",
+        "eplan_symbol_catalog", "eplan_drawing_validate", "eplan_circuit_start_stop",
+        "eplan_function_find"
     };
 
     /// <summary>Worker 业务方法名清单（工具名去 eplan_ 前缀）。</summary>
