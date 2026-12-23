@@ -155,10 +155,13 @@ namespace EplanMcp.Worker
             var warnings = new JArray();
             var linkPath = ProjectHandlers.RequireProjectPath(policy, p);
             var tag = p.RequireString("device_tag", "device_tag", "deviceTag", "tag");
+            var targetPageName = p.GetString("target_page", "targetPage", "to_page");
             return session.WithProject(linkPath, project =>
             {
                 var fn = Resolve(project, p, tag);
                 var before = fn.Location;
+                string beforePage = null;
+                try { beforePage = fn.Page == null ? null : fn.Page.IdentifyingName; } catch { }
                 double nx, ny;
                 if (p.Has("new_x") || p.Has("new_y"))
                 {
@@ -170,17 +173,54 @@ namespace EplanMcp.Worker
                     nx = before.X + p.GetDouble(0, "dx");
                     ny = before.Y + p.GetDouble(0, "dy");
                 }
-                else throw WorkerException.Validation("移动须给 new_x/new_y（绝对）或 dx/dy（增量）。",
+                else if (!string.IsNullOrWhiteSpace(targetPageName))
+                { nx = before.X; ny = before.Y; }
+                else throw WorkerException.Validation("移动须给 new_x/new_y（绝对）、dx/dy（增量）或 target_page（跨页）。",
                     new JObject { ["field"] = "new_x" });
+                var crossPage = false;
+                if (!string.IsNullOrWhiteSpace(targetPageName)
+                    && EplanHelpers.NormalizePageName(targetPageName)
+                       != EplanHelpers.NormalizePageName(beforePage))
+                {
+                    // Placement.Page 有 setter（2022 DLL 元数据查证
+                    // get_Page/set_Page）；跨页后同步名称/交叉引用
+                    // 并重建连接，回读页名+引脚连接数验证。
+                    var target = EplanHelpers.FindPage(project, targetPageName);
+                    fn.Page = target;
+                    try { fn.ManualPlacementType = target.PageType; } catch { }
+                    crossPage = true;
+                }
                 fn.Location = new PointD(nx, ny);
+                if (crossPage)
+                {
+                    try { new NameService(fn.Page).EvaluateAndSetAllNames(); }
+                    catch (Exception ex) { ResultUtil.Warn(warnings, "跨页后同步名称失败：" + ex.Message); }
+                }
                 try { new Generate().Connections(project, true); }
                 catch (Exception ex) { ResultUtil.Warn(warnings, "移动后重建连接失败：" + ex.Message); }
+                string afterPage = null;
+                try { afterPage = fn.Page == null ? null : fn.Page.IdentifyingName; } catch { }
+                var pinConns = new JArray();
+                try
+                {
+                    foreach (var pin in fn.Pins ?? new Pin[0])
+                        pinConns.Add(new JObject
+                        {
+                            ["index"] = pin.Index,
+                            ["connectionCount"] = pin.Connections == null ? 0 : pin.Connections.Length
+                        });
+                }
+                catch { }
                 var r = ResultUtil.NewResult(warnings);
                 r["projectPath"] = linkPath;
-                r["before"] = new JObject { ["x"] = before.X, ["y"] = before.Y };
-                r["after"] = new JObject { ["x"] = fn.Location.X, ["y"] = fn.Location.Y };
+                r["crossPage"] = crossPage;
+                r["before"] = new JObject { ["x"] = before.X, ["y"] = before.Y, ["page"] = beforePage };
+                r["after"] = new JObject { ["x"] = fn.Location.X, ["y"] = fn.Location.Y, ["page"] = afterPage };
+                r["pinConnections"] = pinConns;
                 r["function"] = EplanHelpers.FunctionInfoJson(fn);
-                ResultUtil.Warn(warnings, "同页移动完成并重建连接；跨页移动未开放（Placement.Page 语义未实测）。请跑 drawing_validate。");
+                ResultUtil.Warn(warnings, crossPage
+                    ? "跨页移动完成（Placement.Page setter）并重建连接；原页连接线已断，目标页须与相邻引脚对齐才逻辑连通，请跑 drawing_validate/check_run 核对交叉引用。"
+                    : "同页移动完成并重建连接。请跑 drawing_validate。");
                 return r;
             }, "function_move");
         }

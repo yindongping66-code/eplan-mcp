@@ -201,6 +201,7 @@ namespace EplanMcp.Worker
                     var vis = ((string)ipo["visibleName"] ?? "").Trim();
                     if (n.Length > 0
                         && (vis.Length == 0
+                            || vis.StartsWith(">", StringComparison.Ordinal)
                             || vis.StartsWith("+-", StringComparison.Ordinal)
                             || vis.StartsWith("=+", StringComparison.Ordinal)))
                         AddIssue(issues, "warning",
@@ -256,7 +257,8 @@ namespace EplanMcp.Worker
                             + "用 function_set_properties ensure_display 补显示。",
                             i.Page, i.Ident, i);
                     else if (!string.IsNullOrWhiteSpace(i.Visible)
-                        && (i.Visible.Trim().StartsWith("+-", StringComparison.Ordinal)
+                        && (i.Visible.Trim().StartsWith(">", StringComparison.Ordinal)
+                            || i.Visible.Trim().StartsWith("+-", StringComparison.Ordinal)
                             || i.Visible.Trim().StartsWith("=+", StringComparison.Ordinal)))
                         AddIssue(issues, "warning", "TAG_PREFIX_DIRTY",
                             "标识显示为 " + i.Visible.Trim()
@@ -616,6 +618,33 @@ namespace EplanMcp.Worker
                         AddIssue(issues, "warning", "STAR_DELTA_SELF_LOCK_MISSING",
                             "未找到 KM 自锁辅助触点(S)，启动按钮松开后"
                             + "KM1/KT 将失电。",
+                            pageGroup.Key, null, null);
+                }
+
+                // 6e) 变频器：DC 设备盒须配 DCP 端子（R/S/T/U/V/W
+                // 至少 6 个），DCP 未连接引脚升 error（端子悬空
+                // 即主回路断，画了盒不算连通）。
+                foreach (var pageGroup in GroupByPage(infos))
+                {
+                    var dcCount = 0; var dcpCount = 0;
+                    foreach (var i in pageGroup.Value)
+                    {
+                        var symV = (i.Symbol ?? "").ToUpperInvariant();
+                        if (symV == "DC") dcCount++;
+                        if (symV == "DCP")
+                        {
+                            dcpCount++;
+                            if (i.UnconnectedPins > 0)
+                                AddIssue(issues, "error", "VFD_TERMINAL_UNCONNECTED",
+                                    (i.Ident ?? i.Tag) + " 变频端子 DCP 引脚无逻辑连接，"
+                                    + "主/控制回路断开（先 connection_generate 再校验）。",
+                                    i.Page, i.Ident, i);
+                        }
+                    }
+                    if (dcCount > 0 && dcpCount < 6)
+                        AddIssue(issues, "error", "VFD_TERMINALS_MISSING",
+                            "变频器 DC 盒只有 " + dcpCount + " 个 DCP 端子，"
+                            + "应至少 R/S/T/U/V/W 6 个（+DI1/COM 控制端子）。",
                             pageGroup.Key, null, null);
                 }
 
@@ -1462,6 +1491,128 @@ namespace EplanMcp.Worker
             }, "circuit_star_delta");
         }
 
+
+        // ---------- circuit_vfd（变频器模板） ----------
+
+        /// <summary>
+        /// 一键生成变频器页：BP 进电 L1/L2/L3→QF(FA3)→变频器
+        /// DC 设备盒(SPECIAL/DC)+DCP 端子 R/S/T 入、U/V/W 出
+        /// →BP 出线 U/V/W→M(M3)+PE 接地(ERDE)；控制 BP L→
+        /// SB1 停止(SOD)→SB2 启动(SSD)→DCP DI1 运行命令，
+        /// DCP COM→BP N。符号实测（2026-12-23 沙盒+PDF）：
+        /// GBOX33/G33 是整流器不是变频器；ESS Frequency_Control
+        /// 宏中变频器为 DC 盒+DCP 端子。DCP 变体0引脚(0,+3)Up、
+        /// 变体2(0,-4)Down、变体3(+2,0)Right，上端子变体0、
+        /// 下端子变体2、右边缘控制端子变体3。
+        /// 盒体（fix3）：旧版 PlaceFn 两参 Create 只得 DC 符号
+        /// 默认小框、端子不在盒边（fix2 整页目检）。改用官方
+        /// Function.Create(Page,SymbolVariant,PointD,PointD)
+        /// （2022 DLL 元数据+官方文档：该重载设置 LogicalArea；
+        /// BoxedDevice 为黑盒类、Create(Page) 无符号参数，
+        /// 不换类以免功能定义变化），逻辑区 (64,164)-(124,212)
+        /// 包围 R/S/T/U/V/W，DI1 落右边缘 x=124 引脚朝右经
+        /// CO 转角接 SB2，COM 落底边 (112,176) 引脚朝下直下接 N（fix4）。页上 DC 盒使后续功能可见名带
+        /// ">+-" 前缀，EnsureDeviceTagDisplay 已清洗。
+        /// 页不存在自动建，已有功能拒绝叠画。2026-12-23 真机验证通过。
+        /// </summary>
+        public static JObject CircuitVfd(EplanSession session, Policy policy, Params p)
+        {
+            var warnings = new JArray();
+            var linkPath = ProjectHandlers.RequireProjectPath(policy, p);
+            var pageName = p.GetString("page_name", "pageName", "page") ?? "+EAA/2";
+            var ox = p.GetDouble(0, "x", "origin_x", "originX");
+            var oy = p.GetDouble(0, "y", "origin_y", "originY");
+            var qf = Tag(p, "qf_tag", "-QF1");
+            var vfd = Tag(p, "vfd_tag", "-U1");
+            var motor = Tag(p, "motor_tag", "-M1");
+            var sb1 = Tag(p, "sb1_tag", "-SB1");
+            var sb2 = Tag(p, "sb2_tag", "-SB2");
+
+            return session.WithProject(linkPath, project =>
+            {
+                var page = EnsureEmptyCircuitPage(project, pageName,
+                    "变频器电路", warnings);
+                var placed = new JArray();
+                _placedInterruptionPoints.Clear();
+
+                PlaceInterruptionPoint(project, page, "L1", ox + 80, oy + 252, placed, warnings);
+                PlaceInterruptionPoint(project, page, "L2", ox + 88, oy + 252, placed, warnings);
+                PlaceInterruptionPoint(project, page, "L3", ox + 96, oy + 252, placed, warnings);
+                PlaceFn(project, page, "breaker_3p", ox + 80, oy + 228, qf, placed, warnings,
+                    new[] { "1", "2", "3", "4", "5", "6" });
+                // 变频输入端子 R/S/T：DCP 变体0引脚(0,+3)Up 朝上接 QF
+                // 下引脚（2026-12-23 真机复验：变体2引脚朝下与 QF 同向
+                // 不连通，且与输出端子上下直通短接变频器）。
+                PlaceFn(project, page, "vfd_terminal", ox + 80, oy + 204, vfd, placed, warnings,
+                    new[] { "R" }, hideTagDisplay: true, mainFunction: false, variantIndex: 0);
+                PlaceFn(project, page, "vfd_terminal", ox + 88, oy + 204, vfd, placed, warnings,
+                    new[] { "S" }, hideTagDisplay: true, mainFunction: false, variantIndex: 0);
+                PlaceFn(project, page, "vfd_terminal", ox + 96, oy + 204, vfd, placed, warnings,
+                    new[] { "T" }, hideTagDisplay: true, mainFunction: false, variantIndex: 0);
+                // DC 设备盒本体（主功能，唯一显示 -U1）：逻辑区
+                // (64,164)-(124,212) 包围上下端子，端子在盒内
+                // 上下边缘、引线穿盒边（fix3，见 PlaceVfdBox）。
+                PlaceVfdBox(project, page, ox, oy, vfd, placed, warnings);
+                // 变频输出端子 U/V/W：DCP 变体2引脚(0,-4)Down 朝下接
+                // 出线箭头/电机（与输入端子引脚相背，不直通）。
+                PlaceFn(project, page, "vfd_terminal", ox + 80, oy + 176, vfd, placed, warnings,
+                    new[] { "U" }, hideTagDisplay: true, mainFunction: false, variantIndex: 2);
+                PlaceFn(project, page, "vfd_terminal", ox + 88, oy + 176, vfd, placed, warnings,
+                    new[] { "V" }, hideTagDisplay: true, mainFunction: false, variantIndex: 2);
+                PlaceFn(project, page, "vfd_terminal", ox + 96, oy + 176, vfd, placed, warnings,
+                    new[] { "W" }, hideTagDisplay: true, mainFunction: false, variantIndex: 2);
+                PlaceInterruptionPoint(project, page, "U", ox + 80, oy + 148, placed, warnings);
+                PlaceInterruptionPoint(project, page, "V", ox + 88, oy + 148, placed, warnings);
+                PlaceInterruptionPoint(project, page, "W", ox + 96, oy + 148, placed, warnings);
+                PlaceFn(project, page, "motor_3ph", ox + 80, oy + 124, motor, placed, warnings,
+                    new[] { "U", "V", "W", "PE" });
+                PlaceFn(project, page, "earth", ox + 96, oy + 114, "-PE",
+                    placed, warnings, new[] { "PE" }, hideTagDisplay: true,
+                    mainFunction: true);
+
+                // 控制回路 x=200（与起保停同布局）：L→SB1→SB2，
+                // SB2 下引脚 (200,188) 经 CO 转角 (200,184)
+                // Left+Up（变体2，星三角/正反转实测）横接盒右
+                // 边缘 DI1 (124,184) 变体3引脚 (+2,0)Right
+                // （fix3 真机 DI1 connectionCount=1）。
+                // COM 改落盒底边 (112,176) 变体2引脚朝下，与
+                // U/V/W 同排，竖线直下接 N 中断点 (112,148)
+                // （fix4：fix3 COM 在右边缘经 CO 转角接 N，
+                // 图面连通但中断点网不进 Pin.Connections、
+                // validate 直线对齐判据不认弯折路由，误报
+                // VFD_TERMINAL_UNCONNECTED 1 error；直下路由
+                // 与 U/V/W 出线同判据，不放宽校验）。
+                PlaceInterruptionPoint(project, page, "L", ox + 200, oy + 252, placed, warnings);
+                PlaceFn(project, page, "pushbutton_nc", ox + 200, oy + 224, sb1, placed, warnings,
+                    new[] { "11", "12" });
+                PlaceFn(project, page, "pushbutton_no", ox + 200, oy + 192, sb2, placed, warnings,
+                    new[] { "13", "14" });
+                PlaceFn(project, page, "vfd_terminal", ox + 124, oy + 184, vfd, placed, warnings,
+                    new[] { "DI1" }, hideTagDisplay: true, mainFunction: false, variantIndex: 3);
+                PlaceConnSymbol(project, page, "CO", ox + 200, oy + 184, placed, warnings, 2);
+                PlaceFn(project, page, "vfd_terminal", ox + 112, oy + 176, vfd, placed, warnings,
+                    new[] { "COM" }, hideTagDisplay: true, mainFunction: false, variantIndex: 2);
+                PlaceInterruptionPoint(project, page, "N", ox + 112, oy + 148, placed, warnings);
+
+                FinishCircuitTemplate(project, page, warnings);
+
+                var r = ResultUtil.NewResult(warnings);
+                r["projectPath"] = linkPath;
+                r["page"] = EplanHelpers.PageInfoJson(page);
+                r["placed"] = placed;
+                r["placedCount"] = placed.Count;
+                var partBindings = BindTemplateParts(project, policy, p, warnings);
+                if (partBindings != null) r["partBindings"] = partBindings;
+                r["powerInfeed"] = "红色箭头 BP：主进电 L1/L2/L3→QF→变频 R/S/T，"
+                    + "变频 U/V/W→BP 出线→电机，控制 L→SB1→SB2→DI1、COM→N";
+                ResultUtil.Warn(warnings,
+                    "变频器为 DC 设备盒+DCP 端子（宏实证画法）；"
+                    + "DI1/COM 为运行命令端子，参数/通讯/制动电阻未画，"
+                    + "按实际变频器手册核对端子名。");
+                return r;
+            }, "circuit_vfd");
+        }
+
         /// <summary>模板共用：页不存在自动建 Circuit 页；已有功能拒绝叠画。</summary>
         private static Page EnsureEmptyCircuitPage(Project project,
             string pageName, string title, JArray warnings)
@@ -1591,6 +1742,118 @@ namespace EplanMcp.Worker
             return fn;
         }
 
+
+        /// <summary>
+        /// 放变频器 DC 设备盒（fix3）：逻辑区 (ox+64,oy+164)-
+        /// (ox+124,oy+212)，包围 R/S/T（y=204）与 U/V/W
+        /// （y=176）端子，DI1 落右边缘 x=ox+124，COM 落底边 x=ox+112。
+        /// 创建走官方 Function.Create(Page,SymbolVariant,
+        /// PointD,PointD) 重载（2022 DLL 元数据查证参数
+        /// page/oSymbolVariant/oStartPoint/oEndPoint，官方文档
+        /// 明示该重载设置 LogicalArea）；旧版两参 Create 只得
+        /// DC 符号默认小框（fix2 目检：左侧小矩形、端子不在
+        /// 盒边）。四参失败回退两参 + SymbolReference.
+        /// SetLogicalArea(PointD,PointD)（同为元数据查证签名），
+        /// 两条都失败如实警告不假装盒体已扩大。回读
+        /// GetLogicalArea/GetBoundingBox/Location 进 placed，
+        /// 供部署后核对盒体实际尺寸。-U1 标识放置移到盒内
+        /// 左上（属性放置 Location 为相对功能 Location 的
+        /// 偏移，2026-12-23 沙盒回读证实），交叉引用抑制。
+        /// </summary>
+        private static Function PlaceVfdBox(Project project, Page page,
+            double ox, double oy, string tag, JArray placed, JArray warnings)
+        {
+            var variant = EplanHelpers.ResolveSymbolVariant(
+                project, "SPECIAL", "DC", 0, warnings);
+            var start = new PointD(ox + 64, oy + 164);
+            var end = new PointD(ox + 124, oy + 212);
+            var fn = new Function();
+            var createdVia = "Function.Create(Page,SymbolVariant,PointD,PointD)";
+            try { fn.Create(page, variant, start, end); }
+            catch (Exception ex)
+            {
+                ResultUtil.Warn(warnings,
+                    "DC 盒四参 Create（设 LogicalArea）失败，回退两参 "
+                    + "+ SetLogicalArea：" + ex.Message);
+                fn = new Function();
+                fn.Create(page, variant);
+                fn.Location = start;
+                createdVia = "Function.Create(Page,SymbolVariant)+SetLogicalArea";
+                try { fn.SetLogicalArea(start, end); }
+                catch (Exception ex2)
+                {
+                    ResultUtil.Warn(warnings,
+                        "DC 盒 SetLogicalArea 失败，盒体可能仍是默认"
+                        + "小框，请整页目检：" + ex2.Message);
+                }
+            }
+            try { fn.ManualPlacementType = page.PageType; } catch { }
+            EplanHelpers.TrySetDeviceTag(fn, tag, warnings);
+            try { fn.IsMainFunction = true; }
+            catch (Exception ex)
+            {
+                ResultUtil.Warn(warnings,
+                    "设 DC 盒主功能标记失败（" + tag + "）：" + ex.Message);
+            }
+            var crossRefSuppressed =
+                EplanHelpers.SuppressCrossReference(fn, warnings);
+            // -U1 标识移到盒内左上 (ox+68, oy+206)。
+            try
+            {
+                if (!fn.UseLocalPropertyPlacements)
+                    fn.SwitchLocalPropertyPlacements(true);
+                var all = fn.PropertyPlacements;
+                if (all != null)
+                    foreach (var pp in all)
+                    {
+                        if (pp == null) continue;
+                        try
+                        {
+                            if (pp.DisplayedProperty.AsInt != 20010) continue;
+                            pp.Location = new PointD(
+                                ox + 68 - fn.Location.X,
+                                oy + 206 - fn.Location.Y);
+                        }
+                        catch { }
+                    }
+            }
+            catch (Exception ex)
+            {
+                ResultUtil.Warn(warnings,
+                    "移动 DC 盒标识放置失败：" + ex.Message);
+            }
+            var entry = new JObject
+            {
+                ["catalogKey"] = "vfd_box",
+                ["symbol"] = "DC",
+                ["library"] = "SPECIAL",
+                ["deviceTag"] = tag,
+                ["createdVia"] = createdVia,
+                ["logicalAreaStart"] = new JObject
+                    { ["x"] = start.X, ["y"] = start.Y },
+                ["logicalAreaEnd"] = new JObject
+                    { ["x"] = end.X, ["y"] = end.Y },
+                ["crossReferenceSuppressed"] = crossRefSuppressed,
+                ["isMainFunction"] = true,
+                ["function"] = EplanHelpers.FunctionInfoJson(fn)
+            };
+            try { entry["logicalAreaReadback"] = fn.GetLogicalArea().ToString(); }
+            catch (Exception ex)
+            { entry["logicalAreaReadbackError"] = ex.Message; }
+            try
+            {
+                var bb = fn.GetBoundingBox();
+                var arr = new JArray();
+                if (bb != null)
+                    foreach (var pt in bb)
+                        arr.Add(new JObject { ["x"] = pt.X, ["y"] = pt.Y });
+                entry["boundingBox"] = arr;
+            }
+            catch (Exception ex)
+            { entry["boundingBoxError"] = ex.Message; }
+            placed.Add(entry);
+            return fn;
+        }
 
         /// <summary>
         /// 放红色箭头中断点（SPECIAL BP，变体3箭头向下，连接点

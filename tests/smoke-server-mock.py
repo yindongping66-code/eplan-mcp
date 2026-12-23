@@ -134,7 +134,7 @@ def main():
             tool_names = [t["name"] for t in tools]
             print(f"tools/list count: {len(tools)}")
             print(f"tools: {', '.join(tool_names)}")
-            check("tools/list 数量 = 40", len(tools) == 40)
+            check("tools/list 数量 = 41", len(tools) == 41)
             check("tools/list 含 eplan_capabilities 与 eplan_action_execute",
                   "eplan_capabilities" in tool_names and "eplan_action_execute" in tool_names)
 
@@ -241,6 +241,12 @@ def main():
                   sd["ok"] and bool(sd["backupPath"])
                   and sd["result"]["placedCount"] == 30)
 
+            vfd = client.call_tool("eplan_circuit_vfd", {
+                "project_path": project_path, "page_name": "+EAA/5"})
+            check("circuit_vfd ok 且有备份",
+                  vfd["ok"] and bool(vfd["backupPath"])
+                  and vfd["result"]["placedCount"] == 24)
+
             validate = client.call_tool("eplan_drawing_validate",
                                         {"project_path": project_path})
             check("drawing_validate ok 且进电通过",
@@ -260,6 +266,17 @@ def main():
             moved = client.call_tool("eplan_function_move", {
                 "project_path": project_path, "device_tag": "-K1", "dx": 8, "dy": 0})
             check("function_move ok", moved["ok"] and moved["result"]["after"]["x"] == 108)
+            cross = client.call_tool("eplan_function_move", {
+                "project_path": project_path, "device_tag": "-K1",
+                "target_page": "+EAA/5", "new_x": 200, "new_y": 100})
+            check("function_move 跨页 ok",
+                  cross["ok"] and cross["result"]["crossPage"]
+                  and cross["result"]["after"]["page"] == "+EAA/5")
+            back = client.call_tool("eplan_function_move", {
+                "project_path": project_path, "device_tag": "-K1",
+                "page_name": "+EAA/5", "target_page": "+EAA/2"})
+            check("function_move 跨页移回 ok",
+                  back["ok"] and back["result"]["after"]["page"] == "+EAA/2")
             designated = client.call_tool("eplan_connection_designate", {
                 "project_path": project_path, "scheme": "mock-scheme"})
             check("connection_designate ok", designated["ok"]

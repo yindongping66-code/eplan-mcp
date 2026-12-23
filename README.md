@@ -1,4 +1,4 @@
-# EPLAN 自动画图 MCP（eplan-mcp）v0.5.1
+# EPLAN 自动画图 MCP（eplan-mcp）v0.6.0
 
 基于 EPLAN 官方 API（Electric P8 2022.0.3，API Extension 授权）控制 EPLAN 自动画图的
 **本地 stdio MCP Server**，供本机 agent（Claude Code / Codex 等支持 MCP 的 Host）直接使用：
@@ -33,6 +33,11 @@ irm https://raw.githubusercontent.com/yindongping66-code/eplan-mcp/main/install.
 
 手动构建/配置见下「本地使用」。
 
+> v0.6.0（41 工具）：新增变频器 VFD 模板 eplan_circuit_vfd 与
+> eplan_function_move 跨页移动（target_page），2026-12-23 真机沙盒验证：
+> VFD 页 drawing_validate/check_run 0 error（warning 仅部件未绑定），
+> DC 设备盒包围 R/S/T/U/V/W/COM 端子、DI1/COM 连通、R-U 不直通、
+> 标识干净、PDF 整页目检通过；跨页移出/移回回读页名/坐标/引脚连接正确。
 > v0.5.1（40 工具）：部件沙盒库闭环真机验证（2026-12-23）：
 > part_create 传 database_path 时库不存在自动 CreateDatabase 建库，
 > part_import/part_assign/模板绑定传沙盒库时临时切换选中库、事后恢复
@@ -139,7 +144,7 @@ dotnet build src\EplanMcp.Worker -c Release
 `EPLAN_MCP_WORKER` 不设时 Server 在自身同目录找 `EplanMcp.Worker.exe`。
 配好后先让 agent 调 `eplan_capabilities` 确认 `mode=real`、版本与白名单，再开始画图。
 
-## 工具（40 个，命名 eplan_*；v0.5.1 发布版）
+## 工具（41 个，命名 eplan_*）
 
 风险：R0 只读；R1 可逆写（写前自动备份工程目录）；R2 结构写（同样备份）。
 
@@ -159,8 +164,8 @@ dotnet build src\EplanMcp.Worker -c Release
 | eplan_function_set_properties | R1 | 反射设功能属性，逐项报告；特殊键 device_tag/visible_name/ensure_display/contact_image | ✅ 标识显示干净化（-QF1 非 +-QF1）；contact_image=none 防页底堆叠 |
 | eplan_part_assign | R1 | 给功能分配部件号（优先绑主功能，变量缺省 1） | ✅ 写入后回读 PartNr/VariantNr 验证 partVerified；2026-12-23 真机绑定闭环验证；真实部件号须来自用户部件库 |
 | eplan_part_search | R0 | 搜索部件库（部件号/变量/描述/制造商/型号/订货号） | ✅ 2026-12-23 真机验证（示例库 646 件）；绑前确认部件号存在 |
-| eplan_part_create | R1 | 批量建部件（CSV 转 JSON） | 待真机验证；写选中库须 confirm |
-| eplan_part_import | R1 | 导入厂家 EDZ/XML 部件包 | 待真机验证；写选中库须 confirm |
+| eplan_part_create | R1 | 批量建部件（CSV 转 JSON） | ✅ 2026-12-23 真机验证（沙盒库自动建库）；写选中库须 confirm |
+| eplan_part_import | R1 | 导入厂家 EDZ/XML 部件包 | ✅ 2026-12-23 真机验证（XML 导入沙盒库）；写选中库须 confirm |
 | eplan_terminal_create | R1 | 建端子排+端子 | ✅ 无符号名走目录已实测符号 X，不按关键词猜 |
 | eplan_plc_box_create | R1 | 建 PLC 盒（EPLAN 类名 PLC） | ✅ 无符号名走目录 PLC_CBOX |
 | eplan_cable_create | R1 | 建电缆定义 | ⚠️ 无已实测目录符号，必须显式传 symbol_name |
@@ -181,7 +186,8 @@ dotnet build src\EplanMcp.Worker -c Release
 | eplan_function_find | R0 | 按标识/符号名定位既有功能（页/坐标/符号/主功能/部件引用） | 🆕 编辑既有工程前先定位 |
 | eplan_page_remove | R2 | 受控删页（dry-run 默认、confirm=true 真删、备份、拒删最后一页） | ✅ 2026-12-23 真机沙盒验证（dry-run/confirm/拒删最后一页） |
 | eplan_function_remove | R2 | 受控删功能（dry-run/confirm/备份，同名须消歧，删后重建连接） | ✅ 2026-12-23 真机验证 |
-| eplan_function_move | R1 | 同页移动功能（绝对/增量，移动后重建连接） | ✅ 2026-12-23 真机验证；跨页未开放 |
+| eplan_circuit_vfd | R1 | 一键生成变频器页（DC 设备盒+DCP 端子 R/S/T/U/V/W/DI1/COM+QF+电机+PE） | ✅ 2026-12-23 真机验证 validate/check_run 0 error、PDF 整页目检通过（GBOX33 是整流器非变频，未采用） |
+| eplan_function_move | R1 | 移动功能（同页绝对/增量；target_page 跨页，同步名称+重建连接+回读） | ✅ 同页/跨页 2026-12-23 真机验证（跨页移出移回回读正确） |
 | eplan_page_rename | R1 | 页重命名并同步放置名称（NameService(page).EvaluateAndSetAllNames） | ✅ 2026-12-23 真机验证；NameService(page) 修复后复验无 EvaluateAndSetAllNames 警告 |
 | eplan_connection_designate | R2 | 线号编号（连接定义点+DesignateConnections，回读空号/重号） | ✅ 2026-12-23 真机验证（空 scheme 编号 001-012，空号/重号 0） |
 | eplan_worker_restart | R2 | 重启 Worker（confirm=true，毒化/挂死恢复，不自动重试原写） | ✅ 2026-12-23 真机验证（confirm=false 拒绝、confirm=true 重启后 validate/check/PDF 正常） |
@@ -195,7 +201,7 @@ dotnet build src\EplanMcp.Worker -c Release
   BOM/部件汇总出数据）；但验证环境只有 EPLAN 示例部件库，示例部件
   功能模板与图上功能数不匹配时 check_run 报 error，未绑设备与价格
   仍使 BOM 不是可采购清单。真实部件号必须来自用户部件库
-  （part_create 批量建 / part_import 导入厂家 EDZ·XML，两者待真机验证），
+  （part_create 批量建 / part_import 导入厂家 EDZ·XML，两者已真机验证），
   本工具不编造选型。
 - **版本范围**：只真机验证 EPLAN Electric P8 2022.0.3 + GB_symbol/SPECIAL
   符号库；其他版本/符号库未经验证，`eplan_capabilities` 的 support

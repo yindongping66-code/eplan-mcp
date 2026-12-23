@@ -13,10 +13,10 @@ namespace EplanMcp.Worker
     public sealed class WorkerHost
     {
         public const string Product = "eplan-mcp";
-        public const string Version = "0.5.1";
+        public const string Version = "0.6.0";
         public const int ProtocolVersion = 1;
 
-        /// <summary>业务方法清单（共 39 个；worker_restart 为 Server 侧工具不转发）。</summary>
+        /// <summary>业务方法清单（共 40 个；worker_restart 为 Server 侧工具不转发）。</summary>
         public static readonly string[] MethodNames =
         {
             "capabilities",
@@ -32,7 +32,7 @@ namespace EplanMcp.Worker
             "export_pdf", "export_bom",
             "action_execute",
             "symbol_catalog", "drawing_validate", "circuit_start_stop",
-            "circuit_forward_reverse", "circuit_star_delta", "function_find",
+            "circuit_forward_reverse", "circuit_star_delta", "circuit_vfd", "function_find",
             "page_remove", "function_remove", "function_move",
             "page_rename", "connection_designate"
         };
@@ -113,6 +113,7 @@ namespace EplanMcp.Worker
                 case "circuit_start_stop": return ValidateHandlers.CircuitStartStop(_session, _policy, p);
                 case "circuit_forward_reverse": return ValidateHandlers.CircuitForwardReverse(_session, _policy, p);
                 case "circuit_star_delta": return ValidateHandlers.CircuitStarDelta(_session, _policy, p);
+                case "circuit_vfd": return ValidateHandlers.CircuitVfd(_session, _policy, p);
                 case "function_find": return FunctionHandlers.FunctionFind(_session, _policy, p);
                 case "page_remove": return EditHandlers.PageRemove(_session, _policy, p);
                 case "function_remove": return EditHandlers.FunctionRemove(_session, _policy, p);

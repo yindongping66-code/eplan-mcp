@@ -68,7 +68,7 @@ internal sealed class MockWorker
         "connection_generate", "connection_line_place", "connection_symbol_place", "renumber", "check_run", "report_update",
         "export_pdf", "export_bom", "action_execute",
         "symbol_catalog", "drawing_validate", "circuit_start_stop",
-        "circuit_forward_reverse", "circuit_star_delta", "function_find",
+        "circuit_forward_reverse", "circuit_star_delta", "circuit_vfd", "function_find",
         "page_remove", "function_remove", "function_move",
         "page_rename", "connection_designate"
     };
@@ -170,6 +170,7 @@ internal sealed class MockWorker
         "circuit_start_stop" => CircuitStartStop(p),
         "circuit_forward_reverse" => CircuitForwardReverse(p),
         "circuit_star_delta" => CircuitStarDelta(p),
+        "circuit_vfd" => CircuitVfd(p),
         "function_find" => FunctionFind(p),
         "page_remove" => PageRemove(p),
         "function_remove" => FunctionRemove(p),
@@ -188,7 +189,7 @@ internal sealed class MockWorker
         ["mode"] = "mock",
         ["mock"] = true,
         ["product"] = "eplan-mcp",
-        ["version"] = "0.5.1",
+        ["version"] = "0.6.0",
         ["eplanVersion"] = "2022.0.3 (mock)",
         ["tools"] = Strings(Methods),
         ["policy"] = new JsonObject
@@ -204,7 +205,7 @@ internal sealed class MockWorker
         ["mock"] = true,
         ["mode"] = "mock",
         ["product"] = "eplan-mcp",
-        ["version"] = "0.5.1",
+        ["version"] = "0.6.0",
         ["protocolVersion"] = 1,
         ["eplanVersion"] = "2022.0.3 (mock)",
         ["tools"] = Strings(Methods),
@@ -775,16 +776,27 @@ internal sealed class MockWorker
 
     private JsonObject FunctionMove(JsonObject p)
     {
+        var project = RequireProject(p);
         var (page, fn) = ResolveMockFunction(p);
-        var before = new JsonObject { ["x"] = fn.X, ["y"] = fn.Y };
+        var before = new JsonObject { ["x"] = fn.X, ["y"] = fn.Y, ["page"] = page.Name };
         if (GetDouble(p, "new_x", "newX") is { } nx) fn.X = nx;
         if (GetDouble(p, "new_y", "newY") is { } ny) fn.Y = ny;
         if (GetDouble(p, "dx") is { } dx) fn.X += dx;
         if (GetDouble(p, "dy") is { } dy) fn.Y += dy;
+        var crossPage = false;
+        var targetName = GetString(p, "target_page", "targetPage", "to_page");
+        if (!string.IsNullOrWhiteSpace(targetName)
+            && !string.Equals(targetName, page.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            var target = FindPage(project, targetName)
+                ?? throw new MockError("NOT_FOUND", "目标页不存在：" + targetName);
+            page.Functions.Remove(fn); target.Functions.Add(fn);
+            page = target; crossPage = true;
+        }
         return new JsonObject
         {
-            ["mock"] = true, ["before"] = before,
-            ["after"] = new JsonObject { ["x"] = fn.X, ["y"] = fn.Y },
+            ["mock"] = true, ["before"] = before, ["crossPage"] = crossPage,
+            ["after"] = new JsonObject { ["x"] = fn.X, ["y"] = fn.Y, ["page"] = page.Name },
             ["page"] = page.Name, ["warnings"] = Strings(new[] { "已移动（mock）" })
         };
     }
@@ -1117,6 +1129,34 @@ internal sealed class MockWorker
         };
         foreach (var (tag, sym) in parts)
             page.Functions.Add(new MockFunction { DeviceTag=tag, SymbolName=sym, Library="GB_symbol" });
+        return new JsonObject { ["mock"]=true, ["projectPath"]=project.ProjectPath,
+            ["page"]=PageJson(page), ["placedCount"]=parts.Length };
+    }
+
+    private JsonObject CircuitVfd(JsonObject p)
+    {
+        var project = RequireProject(p);
+        var pageName = GetString(p, "page_name", "pageName") ?? "+EAA/2";
+        var page = FindPage(project, pageName);
+        if (page is null)
+        {
+            page = new MockPage { Name = pageName, Description = "变频器电路（mock）" };
+            project.Pages.Add(page);
+        }
+        if (page.Functions.Count > 0)
+            throw new MockError("VALIDATION_ERROR", $"页 {pageName} 已有功能，拒绝叠画（mock）。");
+        var parts = new[]
+        {
+            ("L1","BP"),("L2","BP"),("L3","BP"),("-QF1","FA3"),
+            ("-U1","DCP"),("-U1","DCP"),("-U1","DCP"),("-U1","DC"),
+            ("-U1","DCP"),("-U1","DCP"),("-U1","DCP"),
+            ("U","BP"),("V","BP"),("W","BP"),("-M1","M3"),("-PE","ERDE"),
+            ("L","BP"),("-SB1","SOD"),("-SB2","SSD"),
+            ("-U1","DCP"),("","CO"),("-U1","DCP"),("","CO"),("N","BP")
+        };
+        foreach (var (tag, sym) in parts)
+            page.Functions.Add(new MockFunction { DeviceTag=tag, SymbolName=sym,
+                Library = sym is "DC" or "DCP" or "BP" ? "SPECIAL" : "GB_symbol" });
         return new JsonObject { ["mock"]=true, ["projectPath"]=project.ProjectPath,
             ["page"]=PageJson(page), ["placedCount"]=parts.Length };
     }

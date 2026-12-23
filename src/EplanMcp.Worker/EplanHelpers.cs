@@ -340,10 +340,13 @@ namespace EplanMcp.Worker
         {
             if (string.IsNullOrWhiteSpace(tag)) return "";
             var s = tag.Trim().Replace(" ", "");
-            // 逐个剥 =... / +... 结构块（块内容到下一个 + 或 - 为止）。
-            while (s.Length > 0 && (s[0] == '=' || s[0] == '+'))
+            // 逐个剥 =... / +... / >... 结构块（块内容到下一个
+            // +、- 或 > 为止）。">" 是嵌套/从属 DT 分隔符：页上有
+            // DC 设备盒后 NameService 求值会给其余功能可见名加
+            // ">+-" 前缀（2026-12-23 沙盒实测，见 EnsureDeviceTagDisplay）。
+            while (s.Length > 0 && (s[0] == '=' || s[0] == '+' || s[0] == '>'))
             {
-                var next = s.IndexOfAny(new[] { '+', '-' }, 1);
+                var next = s.IndexOfAny(new[] { '+', '-', '>' }, 1);
                 if (next < 0) { s = ""; break; }
                 s = s.Substring(next);
             }
@@ -747,12 +750,21 @@ namespace EplanMcp.Worker
                 var leaf = LeafTag(FunctionTag(fn, "FUNC_IDENTDEVICETAG"));
                 var vis = fn.VisibleName;
                 // 干净化："+-QF1"/"=+-QF1" 这类空结构块前导符去掉，
-                // 统一显示 "-QF1"；已是干净写法则不动。
+                // 统一显示 "-QF1"；已是干净写法则不动。">+-SB1"
+                // 同理：页上放过 DC 设备盒后，AdjustVisibleName 给
+                // 之后放置/重求值的功能加嵌套分隔符 ">" 前缀
+                // （2026-12-23 沙盒复现：DC 前放的 SB1 干净、DC 后
+                // 放的 SB2/M1/PE 均为 ">+-X"，ensure_display 重求值
+                // 也会把干净的 SB1 弄脏；直写 VisibleName 后本函数
+                // 的 Adjust 还会再弄脏，故必须在此统一清洗，
+                // 旧条件不认 ">" 是脏标识漏网根因）。
+                var visTrim = (vis ?? "").Trim();
                 if (leaf.Length > 0
-                    && (string.IsNullOrWhiteSpace(vis)
-                        || vis.Trim().StartsWith("+-", StringComparison.Ordinal)
-                        || vis.Trim().StartsWith("=+", StringComparison.Ordinal)
-                        || vis.Trim().StartsWith("+", StringComparison.Ordinal)))
+                    && (visTrim.Length == 0
+                        || visTrim.StartsWith(">", StringComparison.Ordinal)
+                        || visTrim.StartsWith("+-", StringComparison.Ordinal)
+                        || visTrim.StartsWith("=+", StringComparison.Ordinal)
+                        || visTrim.StartsWith("+", StringComparison.Ordinal)))
                     fn.VisibleName = "-" + leaf;
                 info["visibleName"] = fn.VisibleName;
             }
@@ -889,6 +901,7 @@ namespace EplanMcp.Worker
                 var vis = ip.VisibleName;
                 if (!string.IsNullOrWhiteSpace(leafName)
                     && (string.IsNullOrWhiteSpace(vis)
+                        || vis.Trim().StartsWith(">", StringComparison.Ordinal)
                         || vis.Trim().StartsWith("+-", StringComparison.Ordinal)
                         || vis.Trim().StartsWith("=+", StringComparison.Ordinal)
                         || vis.Trim().StartsWith("+", StringComparison.Ordinal)

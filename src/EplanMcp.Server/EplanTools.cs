@@ -749,6 +749,29 @@ public sealed class EplanTools
             return p;
         }, ct);
 
+
+    [McpServerTool(Name = "eplan_circuit_vfd", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true),
+     Description("【R1 可逆写】一键生成变频器页：红色箭头进电BP(L1/L2/L3进、U/V/W出、控制L/N)、QF(FA3)→变频器DC设备盒(SPECIAL/DC)+DCP端子R/S/T入/U/V/W出→M(M3)+PE接地；控制SB1停止(SOD)→SB2启动(SSD)→DI1运行命令、COM→N。页不存在自动建，已有功能拒绝叠画。转发前自动备份。2026-12-23 真机验证 validate/check_run 0 error、PDF 整页目检通过。")]
+    public Task<string> CircuitVfd(
+        [Description("工程绝对路径")] string project_path,
+        [Description("页名，默认 +EAA/2")] string page_name = "+EAA/2",
+        [Description("原点偏移 X，默认 0")] double x = 0,
+        [Description("原点偏移 Y，默认 0")] double y = 0,
+        [Description("可选：自动绑部件 JSON 对象 {\"-U1\":\"部件号\"}")] string? parts_json = null,
+        [Description("可选：部件所在库路径")] string? parts_database_path = null,
+        CancellationToken ct = default)
+        => RunAsync("eplan_circuit_vfd", "circuit_vfd", "R1", false, () =>
+        {
+            Policy.CheckWritable("eplan_circuit_vfd", "R1");
+            var p = ProjectParams(project_path);
+            p["page_name"] = Validate.PageName(page_name, "page_name");
+            p["x"] = Validate.Coordinate(x, "x");
+            p["y"] = Validate.Coordinate(y, "y");
+            if (Validate.OptionalText(parts_json, "parts_json", 8192) is { } pj) p["parts_json"] = pj;
+            if (Validate.OptionalText(parts_database_path, "parts_database_path", 1024) is { } pd) p["parts_database_path"] = pd;
+            return p;
+        }, ct);
+
     [McpServerTool(Name = "eplan_function_find", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = true),
      Description("【R0 只读】在既有工程里按设备标识/符号名定位功能：返回页、坐标、符号、主功能标记、部件引用。query 为空列全部（limit 截断），page_name 可选限定页。编辑既有工程前先用它确认对象。")]
     public Task<string> FunctionFind(
@@ -810,7 +833,7 @@ public sealed class EplanTools
         }, ct);
 
     [McpServerTool(Name = "eplan_function_move", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true),
-     Description("【R1 可逆写】同页移动功能：new_x/new_y 绝对或 dx/dy 增量，移动后重建连接。x/y+page_name/index 消歧同 function_remove。转发前自动备份。")]
+     Description("【R1 可逆写】移动功能：同页 new_x/new_y 绝对或 dx/dy 增量；传 target_page 跨页移动（Placement.Page setter，同步名称并重建连接，回读页名/引脚连接）。x/y+page_name/index 消歧同 function_remove。转发前自动备份。")]
     public Task<string> FunctionMove(
         [Description("工程绝对路径")] string project_path,
         [Description("设备标识")] string device_tag,
@@ -822,6 +845,7 @@ public sealed class EplanTools
         [Description("可选：消歧坐标 x")] double? x = null,
         [Description("可选：消歧坐标 y")] double? y = null,
         [Description("可选：候选下标")] int? index = null,
+        [Description("可选：目标页（跨页移动）")] string? target_page = null,
         CancellationToken ct = default)
         => RunAsync("eplan_function_move", "function_move", "R1", false, () =>
         {
@@ -836,6 +860,7 @@ public sealed class EplanTools
             if (x is { } xv) p["x"] = Validate.Coordinate(xv, "x");
             if (y is { } yv) p["y"] = Validate.Coordinate(yv, "y");
             if (index is { } iv) p["index"] = iv;
+            if (Validate.OptionalText(target_page, "target_page", 256) is { } tp) p["target_page"] = tp;
             return p;
         }, ct);
 
