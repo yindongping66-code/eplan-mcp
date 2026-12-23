@@ -13,10 +13,10 @@ namespace EplanMcp.Worker
     public sealed class WorkerHost
     {
         public const string Product = "eplan-mcp";
-        public const string Version = "0.2.0";
+        public const string Version = "0.3.0";
         public const int ProtocolVersion = 1;
 
-        /// <summary>业务方法清单（= MCP 工具名去 eplan_ 前缀，共 29 个）。</summary>
+        /// <summary>业务方法清单（= MCP 工具名去 eplan_ 前缀，共 31 个）。</summary>
         public static readonly string[] MethodNames =
         {
             "capabilities",
@@ -31,7 +31,8 @@ namespace EplanMcp.Worker
             "report_update",
             "export_pdf", "export_bom",
             "action_execute",
-            "symbol_catalog", "drawing_validate", "circuit_start_stop", "function_find"
+            "symbol_catalog", "drawing_validate", "circuit_start_stop",
+            "circuit_forward_reverse", "circuit_star_delta", "function_find"
         };
 
         private readonly Policy _policy;
@@ -105,6 +106,8 @@ namespace EplanMcp.Worker
                 case "symbol_catalog": return ValidateHandlers.SymbolCatalogTool(p);
                 case "drawing_validate": return ValidateHandlers.DrawingValidate(_session, _policy, p);
                 case "circuit_start_stop": return ValidateHandlers.CircuitStartStop(_session, _policy, p);
+                case "circuit_forward_reverse": return ValidateHandlers.CircuitForwardReverse(_session, _policy, p);
+                case "circuit_star_delta": return ValidateHandlers.CircuitStarDelta(_session, _policy, p);
                 case "function_find": return FunctionHandlers.FunctionFind(_session, _policy, p);
                 default:
                     throw WorkerException.NotImplemented(

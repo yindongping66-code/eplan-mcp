@@ -134,7 +134,7 @@ def main():
             tool_names = [t["name"] for t in tools]
             print(f"tools/list count: {len(tools)}")
             print(f"tools: {', '.join(tool_names)}")
-            check("tools/list 数量 = 29", len(tools) == 29)
+            check("tools/list 数量 = 31", len(tools) == 31)
             check("tools/list 含 eplan_capabilities 与 eplan_action_execute",
                   "eplan_capabilities" in tool_names and "eplan_action_execute" in tool_names)
 
@@ -215,6 +215,18 @@ def main():
             check("circuit_start_stop ok 且有备份",
                   circuit["ok"] and bool(circuit["backupPath"])
                   and circuit["result"]["placedCount"] == 20)
+
+            fr = client.call_tool("eplan_circuit_forward_reverse", {
+                "project_path": project_path, "page_name": "+EAA/3"})
+            check("circuit_forward_reverse ok 且有备份",
+                  fr["ok"] and bool(fr["backupPath"])
+                  and fr["result"]["placedCount"] == 30)
+
+            sd = client.call_tool("eplan_circuit_star_delta", {
+                "project_path": project_path, "page_name": "+EAA/4"})
+            check("circuit_star_delta ok 且有备份",
+                  sd["ok"] and bool(sd["backupPath"])
+                  and sd["result"]["placedCount"] == 30)
 
             validate = client.call_tool("eplan_drawing_validate",
                                         {"project_path": project_path})

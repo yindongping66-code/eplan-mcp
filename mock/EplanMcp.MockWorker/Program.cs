@@ -67,7 +67,8 @@ internal sealed class MockWorker
         "part_assign", "terminal_create", "plc_box_create", "cable_create",
         "connection_generate", "connection_line_place", "connection_symbol_place", "renumber", "check_run", "report_update",
         "export_pdf", "export_bom", "action_execute",
-        "symbol_catalog", "drawing_validate", "circuit_start_stop", "function_find"
+        "symbol_catalog", "drawing_validate", "circuit_start_stop",
+        "circuit_forward_reverse", "circuit_star_delta", "function_find"
     };
 
     private static readonly (string Name, string Library, string Description)[] SymbolCatalog =
@@ -162,6 +163,8 @@ internal sealed class MockWorker
         "symbol_catalog" => SymbolCatalogTool(p),
         "drawing_validate" => DrawingValidate(p),
         "circuit_start_stop" => CircuitStartStop(p),
+        "circuit_forward_reverse" => CircuitForwardReverse(p),
+        "circuit_star_delta" => CircuitStarDelta(p),
         "function_find" => FunctionFind(p),
         _ => throw new MockError("NOT_IMPLEMENTED",
             $"MockWorker 未实现方法：{method}。可用方法：{string.Join("、", Methods)}")
@@ -175,7 +178,7 @@ internal sealed class MockWorker
         ["mode"] = "mock",
         ["mock"] = true,
         ["product"] = "eplan-mcp",
-        ["version"] = "0.2.0",
+        ["version"] = "0.3.0",
         ["eplanVersion"] = "2022.0.3 (mock)",
         ["tools"] = Strings(Methods),
         ["policy"] = new JsonObject
@@ -191,7 +194,7 @@ internal sealed class MockWorker
         ["mock"] = true,
         ["mode"] = "mock",
         ["product"] = "eplan-mcp",
-        ["version"] = "0.2.0",
+        ["version"] = "0.3.0",
         ["protocolVersion"] = 1,
         ["eplanVersion"] = "2022.0.3 (mock)",
         ["tools"] = Strings(Methods),
@@ -852,6 +855,66 @@ internal sealed class MockWorker
             ("U","BP"),("V","BP"),("W","BP"),("-M1","M3"),("-PE","ERDE"),
             ("L","BP"),("-SB1","SOD"),("-SB2","SSD"),("-KM1","S"),
             ("-FR1","O"),("-KM1","K"),("N","BP")
+        };
+        foreach (var (tag, sym) in parts)
+            page.Functions.Add(new MockFunction { DeviceTag=tag, SymbolName=sym, Library="GB_symbol" });
+        return new JsonObject { ["mock"]=true, ["projectPath"]=project.ProjectPath,
+            ["page"]=PageJson(page), ["placedCount"]=parts.Length };
+    }
+
+    private JsonObject CircuitForwardReverse(JsonObject p)
+    {
+        var project = RequireProject(p);
+        var pageName = GetString(p, "page_name", "pageName") ?? "+EAA/2";
+        var page = FindPage(project, pageName);
+        if (page is null)
+        {
+            page = new MockPage { Name = pageName, Description = "正反转电路（mock）" };
+            project.Pages.Add(page);
+        }
+        if (page.Functions.Count > 0)
+            throw new MockError("VALIDATION_ERROR", $"页 {pageName} 已有功能，拒绝叠画（mock）。");
+        var parts = new[]
+        {
+            ("L1","BP"),("L2","BP"),("L3","BP"),("-QF1","FA3"),
+            ("-KM1","SL"),("-KM1","SL"),("-KM1","SL"),
+            ("-KM2","SL"),("-KM2","SL"),("-KM2","SL"),("-FR1","FT3"),
+            ("U","BP"),("V","BP"),("W","BP"),("-M1","M3"),("-PE","ERDE"),
+            ("L","BP"),("-SB1","SOD"),
+            ("-SB2","SSD"),("-KM1","S"),("-SB3","SOD"),("-KM2","O"),("-KM1","K"),
+            ("-SB3","SSD"),("-KM2","S"),("-SB2","SOD"),("-KM1","O"),("-KM2","K"),
+            ("-FR1","O"),("N","BP")
+        };
+        foreach (var (tag, sym) in parts)
+            page.Functions.Add(new MockFunction { DeviceTag=tag, SymbolName=sym, Library="GB_symbol" });
+        return new JsonObject { ["mock"]=true, ["projectPath"]=project.ProjectPath,
+            ["page"]=PageJson(page), ["placedCount"]=parts.Length };
+    }
+
+    private JsonObject CircuitStarDelta(JsonObject p)
+    {
+        var project = RequireProject(p);
+        var pageName = GetString(p, "page_name", "pageName") ?? "+EAA/2";
+        var page = FindPage(project, pageName);
+        if (page is null)
+        {
+            page = new MockPage { Name = pageName, Description = "星三角电路（mock）" };
+            project.Pages.Add(page);
+        }
+        if (page.Functions.Count > 0)
+            throw new MockError("VALIDATION_ERROR", $"页 {pageName} 已有功能，拒绝叠画（mock）。");
+        var parts = new[]
+        {
+            ("L1","BP"),("L2","BP"),("L3","BP"),("-QF1","FA3"),
+            ("-KM1","SL"),("-KM1","SL"),("-KM1","SL"),
+            ("-KM2","SL"),("-KM2","SL"),("-KM2","SL"),("-FR1","FT3"),
+            ("-M1","M2YD"),("-PE","ERDE"),
+            ("-KM3","SL"),("-KM3","SL"),("-KM3","SL"),
+            ("L","BP"),("-SB1","SOD"),("-SB2","SSD"),("-KM1","S"),
+            ("-KM1","K"),("-KT1","KA2"),
+            ("-KT1","OSV"),("-KM2","O"),("-KM3","K"),
+            ("-KT1","SOV"),("-KM3","O"),("-KM2","K"),
+            ("-FR1","O"),("N","BP")
         };
         foreach (var (tag, sym) in parts)
             page.Functions.Add(new MockFunction { DeviceTag=tag, SymbolName=sym, Library="GB_symbol" });

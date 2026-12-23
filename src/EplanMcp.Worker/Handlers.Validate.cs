@@ -41,6 +41,8 @@ namespace EplanMcp.Worker
             public Function Fn;
             public string Page, Tag, Ident, Visible, Symbol;
             public double X, Y;
+            public List<string> PinNames = new List<string>();
+            public int UnconnectedPins;
         }
 
         public static JObject DrawingValidate(EplanSession session, Policy policy, Params p)
@@ -86,6 +88,16 @@ namespace EplanMcp.Worker
                         }
                         catch { }
                         try { info.X = fn.Location.X; info.Y = fn.Location.Y; }
+                        catch { }
+                        try
+                        {
+                            foreach (var pin in fn.Pins ?? new Pin[0])
+                            {
+                                var pn = SafeStr(() => pin.Name);
+                                if (!string.IsNullOrWhiteSpace(pn))
+                                    info.PinNames.Add(pn.Trim());
+                            }
+                        }
                         catch { }
                         infos.Add(info);
                     }
@@ -378,6 +390,7 @@ namespace EplanMcp.Worker
                                 }
                                 catch { }
                             }
+                            i.UnconnectedPins = unconnected.Count;
                             if (unconnected.Count > 0)
                             {
                                 var issue = AddIssue(issues, "warning", "UNCONNECTED_PIN",
@@ -401,33 +414,209 @@ namespace EplanMcp.Worker
                 // 支路（节点在 SB2 上下方的竖线上），本校验防跨 SB1。
                 foreach (var pageGroup in GroupByPage(infos))
                 {
-                    FnInfo sb1 = null, sb2 = null;
+                    // 停止按钮取同页最高的 SOD（正反转的按钮互锁 NC
+                    // 在支路下方，不是停止按钮）。
+                    FnInfo sb1 = null;
+                    var starts = new List<FnInfo>();
                     var auxes = new List<FnInfo>();
                     foreach (var i in pageGroup.Value)
                     {
                         var sym2 = (i.Symbol ?? "").ToUpperInvariant();
-                        if (sym2 == "SOD" && (i.Tag ?? "").StartsWith("SB")) sb1 = i;
-                        if (sym2 == "SSD" && (i.Tag ?? "").StartsWith("SB")) sb2 = i;
+                        if (sym2 == "SOD" && (i.Tag ?? "").StartsWith("SB")
+                            && (sb1 == null || i.Y > sb1.Y)) sb1 = i;
+                        if (sym2 == "SSD" && (i.Tag ?? "").StartsWith("SB")) starts.Add(i);
                         if (sym2 == "S" && (i.Tag ?? "").StartsWith("KM")) auxes.Add(i);
                     }
-                    if (sb2 == null) continue;
+                    if (starts.Count == 0) continue;
                     foreach (var aux in auxes)
                     {
-                        var aligned = Math.Abs(aux.Y - sb2.Y) <= 12;
+                        FnInfo nearest = null;
+                        foreach (var s in starts)
+                            if (nearest == null
+                                || Math.Abs(aux.Y - s.Y) < Math.Abs(aux.Y - nearest.Y))
+                                nearest = s;
+                        var aligned = Math.Abs(aux.Y - nearest.Y) <= 12;
                         var crossesStop = sb1 != null && aux.Y + 4 >= sb1.Y - 4;
                         if (!aligned || crossesStop)
                             AddIssue(issues, "error", "SELF_LOCK_WRONG_SCOPE",
                                 "自锁辅助触点 " + aux.Ident + "（y=" + aux.Y
-                                + "）未只并联启动按钮 " + sb2.Ident + "（y=" + sb2.Y
+                                + "）未只并联启动按钮 " + nearest.Ident + "（y=" + nearest.Y
                                 + "）两端"
                                 + (crossesStop
                                     ? "，且上端已跨过停止按钮 " + sb1.Ident
                                       + "（y=" + sb1.Y + "），按停止将断不开"
                                     : "")
-                                + "；自锁支路节点应落在 SB2 上下方的竖线上、"
-                                + "触点与 SB2 同高。",
+                                + "；自锁支路节点应落在启动按钮上下方的竖线上、"
+                                + "触点与启动按钮同高。",
                                 aux.Page, aux.Ident, aux);
                     }
+                }
+
+                // 6d) 正反转：同页两台 KM 主触点（SL）时查换相与互锁。
+                foreach (var pageGroup in GroupByPage(infos))
+                {
+                    var kmTags = new List<string>();
+                    var polesByKm = new Dictionary<string, List<FnInfo>>();
+                    foreach (var i in pageGroup.Value)
+                    {
+                        if ((i.Symbol ?? "").ToUpperInvariant() != "SL") continue;
+                        var tag2 = i.Tag ?? "";
+                        if (!tag2.StartsWith("KM")) continue;
+                        if (!polesByKm.ContainsKey(tag2))
+                        { polesByKm[tag2] = new List<FnInfo>(); kmTags.Add(tag2); }
+                        polesByKm[tag2].Add(i);
+                    }
+                    // 正反转恰两台 KM；星三角三台 KM 走下方星三角检查。
+                    if (kmTags.Count != 2) continue;
+                    foreach (var tag2 in kmTags)
+                        if (polesByKm[tag2].Count != 3)
+                            AddIssue(issues, "error", "MAIN_POLE_COUNT",
+                                tag2 + " 主触点 SL 有 " + polesByKm[tag2].Count
+                                + " 极，应为 3 极（一台接触器三极同标识）。",
+                                pageGroup.Key, tag2, polesByKm[tag2][0]);
+                    // 换相：两台 KM 中应有一台极序反排（代号 1 的极
+                    // 在最右、代号 5 的极在最左），另一台正排。
+                    var reversedCount = 0;
+                    foreach (var tag2 in kmTags)
+                    {
+                        FnInfo pole1 = null, pole5 = null;
+                        foreach (var pole in polesByKm[tag2])
+                        {
+                            if (pole.PinNames.Contains("1")) pole1 = pole;
+                            if (pole.PinNames.Contains("5")) pole5 = pole;
+                        }
+                        if (pole1 == null || pole5 == null)
+                        {
+                            AddIssue(issues, "warning", "PHASE_ORDER_UNKNOWN",
+                                tag2 + " 主触点缺连接点代号 1/5，无法判定极序/换相。",
+                                pageGroup.Key, tag2, polesByKm[tag2][0]);
+                            continue;
+                        }
+                        if (pole1.X > pole5.X) reversedCount++;
+                    }
+                    if (reversedCount == 0)
+                        AddIssue(issues, "error", "PHASE_SWAP_MISSING",
+                            "两台 KM 极序均正排，无换相：反转接触器应极序"
+                            + "反排（L3/L2/L1），否则正反转同向。",
+                            pageGroup.Key, null, null);
+                    else if (reversedCount > 1)
+                        AddIssue(issues, "error", "PHASE_SWAP_BOTH_REVERSED",
+                            "两台 KM 极序均反排，相对相序未交换，正反转同向；"
+                            + "应只有反转接触器反排。",
+                            pageGroup.Key, null, null);
+                    // 电气互锁：每台 KM 应有 NC 辅助触点(O)。
+                    foreach (var tag2 in kmTags)
+                    {
+                        var hasNcAux = false;
+                        foreach (var i in pageGroup.Value)
+                            if ((i.Symbol ?? "").ToUpperInvariant() == "O"
+                                && i.Tag == tag2) hasNcAux = true;
+                        if (!hasNcAux)
+                            AddIssue(issues, "error", "INTERLOCK_MISSING",
+                                tag2 + " 无 NC 辅助触点(O)做电气互锁，"
+                                + "正反转可能同时吸合短路。",
+                                pageGroup.Key, tag2, null);
+                    }
+                    // 按钮互锁：启动按钮应各有 NO(SSD)+NC(SOD) 两触点。
+                    var btnTags = new List<string>();
+                    foreach (var i in pageGroup.Value)
+                        if ((i.Symbol ?? "").ToUpperInvariant() == "SSD"
+                            && (i.Tag ?? "").StartsWith("SB")
+                            && !btnTags.Contains(i.Tag)) btnTags.Add(i.Tag);
+                    foreach (var bt in btnTags)
+                    {
+                        var hasNc = false;
+                        foreach (var i in pageGroup.Value)
+                            if ((i.Symbol ?? "").ToUpperInvariant() == "SOD"
+                                && i.Tag == bt) hasNc = true;
+                        if (!hasNc)
+                            AddIssue(issues, "warning", "BUTTON_INTERLOCK_MISSING",
+                                bt + " 只有 NO 触点、无 NC 触点做按钮互锁；"
+                                + "双重互锁要求对方支路串本按钮 NC。",
+                                pageGroup.Key, bt, null);
+                    }
+                }
+
+                // 6e) 星三角：同页有六端子电机 M2YD 时查三接触器
+                // 极数、电机端子代号、KT 延时触点与星角互锁。
+                foreach (var pageGroup in GroupByPage(infos))
+                {
+                    FnInfo motorYd = null;
+                    foreach (var i in pageGroup.Value)
+                        if ((i.Symbol ?? "").ToUpperInvariant() == "M2YD")
+                            motorYd = i;
+                    if (motorYd == null) continue;
+                    var polesByKmYd = new Dictionary<string, int>();
+                    foreach (var i in pageGroup.Value)
+                    {
+                        if ((i.Symbol ?? "").ToUpperInvariant() != "SL") continue;
+                        var tagYd = i.Tag ?? "";
+                        if (!tagYd.StartsWith("KM")) continue;
+                        int c; polesByKmYd.TryGetValue(tagYd, out c);
+                        polesByKmYd[tagYd] = c + 1;
+                    }
+                    if (polesByKmYd.Count != 3)
+                        AddIssue(issues, "error", "STAR_DELTA_CONTACTOR_COUNT",
+                            "星三角应有 KM1 主/KM2 角/KM3 星三台接触器，"
+                            + "本页 SL 主触点设备有 " + polesByKmYd.Count + " 台。",
+                            pageGroup.Key, motorYd.Ident, motorYd);
+                    foreach (var kv in polesByKmYd)
+                        if (kv.Value != 3)
+                            AddIssue(issues, "error", "MAIN_POLE_COUNT",
+                                kv.Key + " 主触点 SL 有 " + kv.Value
+                                + " 极，应为 3 极（一台接触器三极同标识）。",
+                                pageGroup.Key, kv.Key, null);
+                    foreach (var term in new[] { "U1", "V1", "W1",
+                                                 "U2", "V2", "W2", "PE" })
+                        if (!motorYd.PinNames.Contains(term))
+                            AddIssue(issues, "error", "MOTOR_TERMINALS_MISSING",
+                                "六端子电机 " + motorYd.Ident + " 缺端子代号 "
+                                + term + "（应 U1/V1/W1/U2/V2/W2/PE 齐全）。",
+                                pageGroup.Key, motorYd.Ident, motorYd);
+                    var hasKtCoil = false; var hasSov = false; var hasOsv = false;
+                    var ncAuxTags = new HashSet<string>();
+                    var hasSelfLock = false;
+                    foreach (var i in pageGroup.Value)
+                    {
+                        var symYd = (i.Symbol ?? "").ToUpperInvariant();
+                        if (symYd == "KA2") hasKtCoil = true;
+                        if (symYd == "SOV") hasSov = true;
+                        if (symYd == "OSV") hasOsv = true;
+                        if (symYd == "O" && (i.Tag ?? "").StartsWith("KM"))
+                            ncAuxTags.Add(i.Tag);
+                        if (symYd == "S" && (i.Tag ?? "").StartsWith("KM"))
+                            hasSelfLock = true;
+                    }
+                    if (!hasKtCoil || !hasSov || !hasOsv)
+                        AddIssue(issues, "error", "STAR_DELTA_TIMER_MISSING",
+                            "星三角时间继电器不全：KT 线圈 KA2="
+                            + hasKtCoil + "、NO 延时闭合 SOV=" + hasSov
+                            + "、NC 延时断开 OSV=" + hasOsv
+                            + "，三者须同标识 -KT1 齐全（OSV 断星、SOV 合角）。",
+                            pageGroup.Key, null, null);
+                    if (ncAuxTags.Count < 2)
+                        AddIssue(issues, "error", "STAR_DELTA_INTERLOCK_MISSING",
+                            "星角互锁 NC 辅助触点(O)只有 " + ncAuxTags.Count
+                            + " 台 KM 有，应 KM2/KM3 各一台互锁对方线圈支路，"
+                            + "否则星角可能同时吸合短路。",
+                            pageGroup.Key, null, null);
+                    // 星三角模板每引脚都应逻辑连通：未连引脚在此升
+                    // error（2026-12-23 真机：进线/回线中间 TOUR 无
+                    // Left 引脚使星/角支路成悬空孤岛、星点母线交叉
+                    // 使 KM3 下端未连，validate/check 却 0 error，
+                    // 靠 PDF 目检才发现；不能再只报 warning）。
+                    foreach (var i in pageGroup.Value)
+                        if (i.UnconnectedPins > 0)
+                            AddIssue(issues, "error", "STAR_DELTA_UNCONNECTED_PIN",
+                                (i.Ident ?? i.Tag) + " 有 " + i.UnconnectedPins
+                                + " 个引脚无逻辑连接，星三角回路不完整"
+                                + "（查进线/回线/星点母线分支节点方向）。",
+                                pageGroup.Key, i.Ident, i);
+                    if (!hasSelfLock)
+                        AddIssue(issues, "warning", "STAR_DELTA_SELF_LOCK_MISSING",
+                            "未找到 KM 自锁辅助触点(S)，启动按钮松开后"
+                            + "KM1/KT 将失电。",
+                            pageGroup.Key, null, null);
                 }
 
                 // 6c) 熔断器/保险符号提示：用户要求 KM 线圈回路无保险
@@ -469,6 +658,7 @@ namespace EplanMcp.Worker
                 // 不应污染起保停 0 warning 基线）；require_parts=true 时
                 // 每个未绑定主功能报 UNBOUND_PART warning。
                 var mainByTag = new Dictionary<string, FnInfo>();
+                var mainGroups = new Dictionary<string, List<FnInfo>>();
                 var mainUnknown = 0;
                 foreach (var i in infos)
                 {
@@ -478,6 +668,29 @@ namespace EplanMcp.Worker
                     var key = i.Tag ?? i.Ident ?? "";
                     if (key.Length == 0) continue;
                     if (!mainByTag.ContainsKey(key)) mainByTag[key] = i;
+                    List<FnInfo> group;
+                    if (!mainGroups.TryGetValue(key, out group))
+                        mainGroups[key] = group = new List<FnInfo>();
+                    group.Add(i);
+                }
+                // 同一设备只能有一个主功能（check_run DeviceTags
+                // 「设备标识符多次出现,过多主功能」error）。复合按钮
+                // NO+NC 两触点默认都是主功能，正反转真机实测
+                // -SB2/-SB3 各报一条；模板须把 NC 互锁触点显式
+                // 设 IsMainFunction=false，NO 触点保留主功能。
+                foreach (var kv in mainGroups)
+                {
+                    if (kv.Value.Count < 2) continue;
+                    var spots = new List<string>();
+                    foreach (var i in kv.Value)
+                        spots.Add((i.Symbol ?? "?") + "(" + i.X + "," + i.Y + ")");
+                    AddIssue(issues, "error", "DUPLICATE_MAIN_FUNCTION",
+                        "设备 " + kv.Key + " 有 " + kv.Value.Count
+                        + " 个主功能（" + string.Join(", ", spots.ToArray())
+                        + "），同一设备只能保留一个主功能，其余功能须设 "
+                        + "IsMainFunction=false（如复合按钮只留 NO 触点为"
+                        + "主功能、NC 互锁触点取消主功能）。",
+                        kv.Value[0].Page, kv.Key, kv.Value[0]);
                 }
                 var boundTags = new JArray();
                 var unboundTags = new JArray();
@@ -622,36 +835,8 @@ namespace EplanMcp.Worker
 
             return session.WithProject(linkPath, project =>
             {
-                Page page = null;
-                try { page = EplanHelpers.FindPage(project, pageName); }
-                catch (WorkerException) { page = null; }
-                if (page == null)
-                {
-                    // 复用 page_create 的结构标识解析：直接构造 Circuit 页。
-                    var props = new PagePropertyList();
-                    string fa, loc, counter;
-                    ParsePageName(pageName, out fa, out loc, out counter);
-                    string err;
-                    ReflectUtil.TrySetProp(props, "PAGE_COUNTER", counter, out err);
-                    if (fa != null)
-                        ReflectUtil.TrySetProp(props,
-                            "DESIGNATION_FUNCTIONALASSIGNMENT", fa, out err);
-                    if (loc != null)
-                        ReflectUtil.TrySetProp(props, "DESIGNATION_LOCATION", loc, out err);
-                    ReflectUtil.TrySetProp(props, "PAGE_NOMINATIOMN", "起保停电路", out err);
-                    page = new Page(project,
-                        DocumentTypeManager.DocumentType.Circuit, props);
-                    ResultUtil.Warn(warnings, "页 " + pageName + " 不存在，已新建。");
-                }
-                else
-                {
-                    var existing = page.Functions;
-                    if (existing != null && existing.Length > 0)
-                        throw WorkerException.Validation(
-                            "页 " + pageName + " 已有 " + existing.Length
-                            + " 个功能，模板拒绝叠画；请换新页名。",
-                            new JObject { ["pageName"] = pageName });
-                }
+                var page = EnsureEmptyCircuitPage(project, pageName,
+                    "起保停电路", warnings);
 
                 var placed = new JArray();
                 _placedInterruptionPoints.Clear();
@@ -733,29 +918,13 @@ namespace EplanMcp.Worker
                 PlaceConnSymbol(project, page, "CO", ox + 236, oy + 208, placed, warnings, 3);
                 PlaceConnSymbol(project, page, "CO", ox + 236, oy + 176, placed, warnings, 2);
 
-                // 触点映像关闭（防页底堆叠）：线圈/热继等全部关。
-                foreach (var fn in page.Functions ?? new Function[0])
-                    EplanHelpers.TrySetContactImage(fn, "none", warnings);
-
-                new Generate().Connections(project, true);
-
-                // 生成后回读每个中断点的自动连接线段：箭头与
-                // 相邻引脚的连通不进 Pin.Connections，以线段
-                // 回读为证据（count=0 说明箭头未接上回路）。
-                foreach (var kv in _placedInterruptionPoints)
-                {
-                    var gcs = EplanHelpers.GraphicalConnectionsJson(kv.Key);
-                    kv.Value["graphicalConnectionCount"] = gcs.Count;
-                    kv.Value["graphicalConnections"] = gcs;
-                    try { kv.Value["visibleNameAfterGenerate"] = kv.Key.VisibleName; }
-                    catch { }
-                }
-                _placedInterruptionPoints.Clear();
+                FinishCircuitTemplate(project, page, warnings);
 
                 var r = ResultUtil.NewResult(warnings);
                 r["projectPath"] = linkPath;
                 r["page"] = EplanHelpers.PageInfoJson(page);
                 r["placed"] = placed;
+                r["placedCount"] = placed.Count;
                 r["powerInfeed"] = "红色箭头中断点 BP（变体3向下）：主回路进电 "
                     + "L1/L2/L3、出线 U/V/W（FR 与电机之间），控制进电 L、"
                     + "线圈回 N；无端子排 -X1/-X2，线圈回路无保险符号";
@@ -767,38 +936,548 @@ namespace EplanMcp.Worker
             }, "circuit_start_stop");
         }
 
+
+
+        // ---------- circuit_forward_reverse（正反转模板） ----------
+
+        /// <summary>
+        /// 一键生成正反转页（双重互锁）：
+        /// 主回路 BP 进电 L1/L2/L3→QF(FA3)→上母线分 KM1/KM2 两支：
+        /// KM1 三极 SL 极序 L1/L2/L3（x=80/88/96），KM2 三极 SL
+        /// 极序反排 L3/L2/L1（x=120/128/136，连接点代号 5/6、3/4、
+        /// 1/2）实现换相；下母线汇流 U/V/W→FR(FT3)→BP 出线
+        /// U/V/W→M(M3)+PE 接地(ERDE)。母线为 TOUR 分支+CO 拐角的
+        /// 自动连接线，轨距 5mm 使异相轨交叉点避开 TOUR/CO 引脚
+        /// （交叉无连接符号不连通；旧轨距 4 交叉点距引脚仅 2mm）。
+        /// 控制回路 BP L→SB1 停止(SOD NC)→分正/反两支：
+        /// 正支 SB2 NO(SSD)+KM1 自锁(S)矩形并联→SB3 NC(SOD 按钮
+        /// 互锁)→KM2 NC 辅助(O 电气互锁)→KM1 线圈(K)；
+        /// 反支 SB3 NO+KM2 自锁→SB2 NC→KM1 NC 辅助→KM2 线圈；
+        /// 两支汇流经 FR 辅助(O 95/96)→BP N。线圈回路无保险。
+        /// 复合按钮 SB2/SB3 只留 NO 触点为主功能，NC 互锁触点
+        /// 显式取消主功能；分支网引脚写允许目标数（3 引脚网=2、
+        /// 进线母线 5 引脚网=4）。2026-12-23 真机复验通过
+        /// （ForwardReverse_FixVerify_20261223，check_run 0 error）。
+        /// 页不存在自动建，已有功能拒绝叠画。
+        /// </summary>
+        public static JObject CircuitForwardReverse(EplanSession session,
+            Policy policy, Params p)
+        {
+            var warnings = new JArray();
+            var linkPath = ProjectHandlers.RequireProjectPath(policy, p);
+            var pageName = p.GetString("page_name", "pageName", "page") ?? "+EAA/2";
+            var ox = p.GetDouble(0, "x", "origin_x", "originX");
+            var oy = p.GetDouble(0, "y", "origin_y", "originY");
+            var qf = Tag(p, "qf_tag", "-QF1");
+            var km1 = Tag(p, "km1_tag", "-KM1");
+            var km2 = Tag(p, "km2_tag", "-KM2");
+            var fr = Tag(p, "fr_tag", "-FR1");
+            var motor = Tag(p, "motor_tag", "-M1");
+            var sb1 = Tag(p, "sb1_tag", "-SB1");
+            var sb2 = Tag(p, "sb2_tag", "-SB2");
+            var sb3 = Tag(p, "sb3_tag", "-SB3");
+
+            return session.WithProject(linkPath, project =>
+            {
+                var page = EnsureEmptyCircuitPage(project, pageName,
+                    "正反转电路", warnings);
+                var placed = new JArray();
+                _placedInterruptionPoints.Clear();
+
+                // ---- 主回路 ----
+                // 进电箭头与 QF：x=80/88/96，BP y=268，QF y=244。
+                PlaceInterruptionPoint(project, page, "L1",
+                    ox + 80, oy + 268, placed, warnings);
+                PlaceInterruptionPoint(project, page, "L2",
+                    ox + 88, oy + 268, placed, warnings);
+                PlaceInterruptionPoint(project, page, "L3",
+                    ox + 96, oy + 268, placed, warnings);
+                // 分支网引脚允许目标数按网实际最大分支度给（3 引脚
+                // 网=2）：QF 出线分 KM1/KM2、KM 极上下均为母线
+                // 分支网、FR 进线汇 KM1/KM2。功能定义默认目标数
+                // 不足时 check_run 报 P005025「连接过多」。
+                PlaceFn(project, page, "breaker_3p", ox + 80, oy + 244, qf,
+                    placed, warnings, new[] { "1", "2", "3", "4", "5", "6" },
+                    allowedTargets: new[] { 0, 2, 0, 2, 0, 2 });
+                // KM1 正转三极（极序 L1/L2/L3），只第一极显示标识。
+                PlaceFn(project, page, "contactor_main_no", ox + 80, oy + 204, km1,
+                    placed, warnings, new[] { "1", "2" },
+                    allowedTargets: new[] { 2, 2 });
+                PlaceFn(project, page, "contactor_main_no", ox + 88, oy + 204, km1,
+                    placed, warnings, new[] { "3", "4" }, hideTagDisplay: true,
+                    allowedTargets: new[] { 2, 2 });
+                PlaceFn(project, page, "contactor_main_no", ox + 96, oy + 204, km1,
+                    placed, warnings, new[] { "5", "6" }, hideTagDisplay: true,
+                    allowedTargets: new[] { 2, 2 });
+                // KM2 反转三极：极序反排，x=120 接 L3（代号 5/6）、
+                // x=128 接 L2（3/4）、x=136 接 L1（1/2），换相由此实现。
+                PlaceFn(project, page, "contactor_main_no", ox + 120, oy + 204, km2,
+                    placed, warnings, new[] { "5", "6" },
+                    allowedTargets: new[] { 2, 2 });
+                PlaceFn(project, page, "contactor_main_no", ox + 128, oy + 204, km2,
+                    placed, warnings, new[] { "3", "4" }, hideTagDisplay: true,
+                    allowedTargets: new[] { 2, 2 });
+                PlaceFn(project, page, "contactor_main_no", ox + 136, oy + 204, km2,
+                    placed, warnings, new[] { "1", "2" }, hideTagDisplay: true,
+                    allowedTargets: new[] { 2, 2 });
+                // 上母线：L1 轨 y=228、L2 轨 y=223、L3 轨 y=218
+                // （轨距 5，2026-12-23 真机 check_run 2 条 P005025
+                // 后改：旧轨距 4 与 TOUR/CO 引脚偏移同量级，异相
+                // 轨交叉点距下方 TOUR 的 Up 引脚仅 2mm（引脚偏移
+                // 若为 4mm 则引脚正落在异相轨上逻辑误连）；轨距 5
+                // 后交叉点距任一 TOUR/CO 引脚至少 1mm（偏移 2mm
+                // 时 3mm），交叉无连接符号不连通。TOUR 在
+                // QF→KM1 竖线上分支，CO 拐入 KM2 极顶。
+                PlaceConnSymbol(project, page, "TOUR", ox + 80, oy + 228, placed, warnings);
+                PlaceConnSymbol(project, page, "CO", ox + 136, oy + 228, placed, warnings, 3);
+                PlaceConnSymbol(project, page, "TOUR", ox + 88, oy + 223, placed, warnings);
+                PlaceConnSymbol(project, page, "CO", ox + 128, oy + 223, placed, warnings, 3);
+                PlaceConnSymbol(project, page, "TOUR", ox + 96, oy + 218, placed, warnings);
+                PlaceConnSymbol(project, page, "CO", ox + 120, oy + 218, placed, warnings, 3);
+                // 下母线汇流：U 轨 y=190、V 轨 y=185、W 轨 y=180
+                // （轨距同上改 5），KM2 极底经 CO/TOUR 汇入
+                // KM1→FR 竖线。
+                PlaceConnSymbol(project, page, "TOUR", ox + 80, oy + 190, placed, warnings);
+                PlaceConnSymbol(project, page, "CO", ox + 136, oy + 190, placed, warnings, 2);
+                PlaceConnSymbol(project, page, "TOUR", ox + 88, oy + 185, placed, warnings);
+                PlaceConnSymbol(project, page, "CO", ox + 128, oy + 185, placed, warnings, 2);
+                PlaceConnSymbol(project, page, "TOUR", ox + 96, oy + 180, placed, warnings);
+                PlaceConnSymbol(project, page, "CO", ox + 120, oy + 180, placed, warnings, 2);
+                PlaceFn(project, page, "thermal_3p", ox + 80, oy + 164, fr,
+                    placed, warnings, new[] { "1", "2", "3", "4", "5", "6" },
+                    allowedTargets: new[] { 2, 0, 2, 0, 2, 0 });
+                PlaceInterruptionPoint(project, page, "U",
+                    ox + 80, oy + 148, placed, warnings);
+                PlaceInterruptionPoint(project, page, "V",
+                    ox + 88, oy + 148, placed, warnings);
+                PlaceInterruptionPoint(project, page, "W",
+                    ox + 96, oy + 148, placed, warnings);
+                PlaceFn(project, page, "motor_3ph", ox + 80, oy + 124, motor,
+                    placed, warnings, new[] { "U", "V", "W", "PE" });
+                PlaceFn(project, page, "earth", ox + 96, oy + 114, "-PE",
+                    placed, warnings, new[] { "PE" }, hideTagDisplay: true,
+                    mainFunction: true);
+
+                // ---- 控制回路 ----
+                // 正支 x=208、自锁 x=240；反支 x=272、自锁 x=304。
+                PlaceInterruptionPoint(project, page, "L",
+                    ox + 208, oy + 268, placed, warnings);
+                // 进线母线网 5 引脚（SB1 出线分正/反两支+两自锁），
+                // 目标指定分解可能把分支集中到网内任一引脚，网内
+                // 引脚允许目标数按最大分支度给 4；自锁下端网与
+                // 公共回线网均为 3 引脚网，给 2。
+                PlaceFn(project, page, "pushbutton_nc", ox + 208, oy + 244, sb1,
+                    placed, warnings, new[] { "11", "12" },
+                    allowedTargets: new[] { 0, 4 });
+                // 进线母线 y=228：TOUR 分支去反支，CO 拐入反支顶。
+                PlaceConnSymbol(project, page, "TOUR", ox + 208, oy + 228, placed, warnings);
+                PlaceConnSymbol(project, page, "CO", ox + 272, oy + 228, placed, warnings, 3);
+                // 正支：SB2 NO + KM1 自锁矩形并联（只并 SB2）。
+                // SB2/SB3 为复合按钮：NO 触点保留默认主功能，
+                // 对方支路的 NC 互锁触点显式取消主功能（见下），
+                // 否则同一设备两个主功能报 DeviceTags error。
+                PlaceFn(project, page, "pushbutton_no", ox + 208, oy + 204, sb2,
+                    placed, warnings, new[] { "13", "14" },
+                    allowedTargets: new[] { 4, 2 });
+                PlaceFn(project, page, "aux_no", ox + 240, oy + 204, km1,
+                    placed, warnings, new[] { "13", "14" },
+                    allowedTargets: new[] { 4, 2 });
+                PlaceConnSymbol(project, page, "TOUR", ox + 208, oy + 220, placed, warnings);
+                PlaceConnSymbol(project, page, "TOUR", ox + 208, oy + 188, placed, warnings);
+                PlaceConnSymbol(project, page, "CO", ox + 240, oy + 220, placed, warnings, 3);
+                PlaceConnSymbol(project, page, "CO", ox + 240, oy + 188, placed, warnings, 2);
+                // 正支互锁：SB3 NC（按钮互锁，取消主功能）+
+                // KM2 NC 辅助（电气互锁）。
+                PlaceFn(project, page, "pushbutton_nc", ox + 208, oy + 172, sb3,
+                    placed, warnings, new[] { "11", "12" },
+                    mainFunction: false, allowedTargets: new[] { 2, 0 });
+                PlaceFn(project, page, "aux_nc", ox + 208, oy + 148, km2,
+                    placed, warnings, new[] { "21", "22" });
+                PlaceFn(project, page, "coil", ox + 208, oy + 116, km1,
+                    placed, warnings, new[] { "A1", "A2" },
+                    allowedTargets: new[] { 0, 2 });
+                // 反支：SB3 NO + KM2 自锁矩形并联（只并 SB3）。
+                PlaceFn(project, page, "pushbutton_no", ox + 272, oy + 204, sb3,
+                    placed, warnings, new[] { "13", "14" },
+                    allowedTargets: new[] { 4, 2 });
+                PlaceFn(project, page, "aux_no", ox + 304, oy + 204, km2,
+                    placed, warnings, new[] { "13", "14" },
+                    allowedTargets: new[] { 4, 2 });
+                PlaceConnSymbol(project, page, "TOUR", ox + 272, oy + 220, placed, warnings);
+                PlaceConnSymbol(project, page, "TOUR", ox + 272, oy + 188, placed, warnings);
+                PlaceConnSymbol(project, page, "CO", ox + 304, oy + 220, placed, warnings, 3);
+                PlaceConnSymbol(project, page, "CO", ox + 304, oy + 188, placed, warnings, 2);
+                // 反支互锁：SB2 NC（按钮互锁，取消主功能）+
+                // KM1 NC 辅助（电气互锁）。
+                PlaceFn(project, page, "pushbutton_nc", ox + 272, oy + 172, sb2,
+                    placed, warnings, new[] { "11", "12" },
+                    mainFunction: false, allowedTargets: new[] { 2, 0 });
+                PlaceFn(project, page, "aux_nc", ox + 272, oy + 148, km1,
+                    placed, warnings, new[] { "21", "22" });
+                PlaceFn(project, page, "coil", ox + 272, oy + 116, km2,
+                    placed, warnings, new[] { "A1", "A2" },
+                    allowedTargets: new[] { 0, 2 });
+                // 公共回线 y=100 汇流→FR 辅助 95/96→N。
+                PlaceConnSymbol(project, page, "TOUR", ox + 208, oy + 100, placed, warnings);
+                PlaceConnSymbol(project, page, "CO", ox + 272, oy + 100, placed, warnings, 2);
+                PlaceFn(project, page, "aux_nc", ox + 208, oy + 84, fr,
+                    placed, warnings, new[] { "95", "96" },
+                    allowedTargets: new[] { 2, 0 });
+                PlaceInterruptionPoint(project, page, "N",
+                    ox + 208, oy + 60, placed, warnings);
+
+                FinishCircuitTemplate(project, page, warnings);
+
+                var r = ResultUtil.NewResult(warnings);
+                r["projectPath"] = linkPath;
+                r["page"] = EplanHelpers.PageInfoJson(page);
+                r["placed"] = placed;
+                r["placedCount"] = placed.Count;
+                r["powerInfeed"] = "红色箭头中断点 BP：主回路进电 L1/L2/L3、"
+                    + "出线 U/V/W（FR 与电机之间），控制进电 L、回线 N；"
+                    + "KM2 极序反排（L3/L2/L1）换相，上下母线汇流；"
+                    + "双重互锁=按钮 NC 互锁+接触器 NC 辅助互锁，线圈回路无保险";
+                ResultUtil.Warn(warnings,
+                    "正反转模板已真机复验通过（2026-12-23 "
+                    + "ForwardReverse_FixVerify_20261223：drawing_validate "
+                    + "0 error、check_run 0 error、PDF 整页目检换相/双重"
+                    + "互锁/自锁正确）；部件未绑定属示例库限制。");
+                return r;
+            }, "circuit_forward_reverse");
+        }
+
+        // ---------- circuit_star_delta（星三角模板） ----------
+
+        /// <summary>
+        /// 一键生成星三角（Y-Δ）降压启动页：
+        /// 主回路 BP 进电 L1/L2/L3→QF(FA3)→上母线分两路：
+        /// KM1 主接触器(3×SL x=80/88/96)→FR(FT3)→六端子电机
+        /// M2YD 上排 U1/V1/W1；KM2 角接触器(3×SL x=128/136/144，
+        /// 上端 L1/L2/L3、下端经 Δ 母线分别接 W2/U2/V2 实现角接)；
+        /// KM3 星接触器(3×SL x=80/88/96，电机下方)上端接
+        /// U2/V2/W2、下端经星点母线短接。PE 引脚在 M2YD 右上
+        /// (相对 +24,+8)，ERDE 按此对齐。母线轨距 5mm，交叉无
+        /// 连接符号不连通（正反转真机验证的母线画法）。
+        /// 控制回路 BP L→SB1 停止(SOD NC)→分三支：KM1 支
+        /// SB2 启动(SSD)+KM1 自锁(S)矩形并联→KM1 线圈(K)，
+        /// KT 时间继电器线圈(KA2 通电延时)与 KM1 线圈并联；
+        /// KM3 星支 KT NC 延时断开(OSV)→KM2 NC 辅助(O 互锁)
+        /// →KM3 线圈；KM2 角支 KT NO 延时闭合(SOV)→KM3 NC
+        /// 辅助(O 互锁)→KM2 线圈；三支汇流经 FR 辅助(O 95/96)
+        /// →BP N。启动时 KM1+KM3+KT 吸合（星），KT 延时到 OSV
+        /// 断开 KM3、SOV 闭合 KM2（角），星角双互锁防同时吸合。
+        /// KT 延时触点显式取消主功能（线圈 KA2 为主功能），
+        /// 分支网引脚写允许目标数，线圈回路无保险，触点映像关。
+        /// 符号 2026-12-23 沙盒实测：M2YD 引脚上排 (0/8/16,+8)、
+        /// 下排 (0/8/16,-8)、PE (+24,+8)；KA2/SOV/OSV 引脚 (0,±4)。
+        /// 页不存在自动建，已有功能拒绝叠画。2026-12-23 真机复验全过（StarDelta_Fix2Verify_20261223，validate/check 0 error）。
+        /// </summary>
+        public static JObject CircuitStarDelta(EplanSession session,
+            Policy policy, Params p)
+        {
+            var warnings = new JArray();
+            var linkPath = ProjectHandlers.RequireProjectPath(policy, p);
+            var pageName = p.GetString("page_name", "pageName", "page") ?? "+EAA/2";
+            var ox = p.GetDouble(0, "x", "origin_x", "originX");
+            var oy = p.GetDouble(0, "y", "origin_y", "originY");
+            var qf = Tag(p, "qf_tag", "-QF1");
+            var km1 = Tag(p, "km1_tag", "-KM1");
+            var km2 = Tag(p, "km2_tag", "-KM2");
+            var km3 = Tag(p, "km3_tag", "-KM3");
+            var kt = Tag(p, "kt_tag", "-KT1");
+            var fr = Tag(p, "fr_tag", "-FR1");
+            var motor = Tag(p, "motor_tag", "-M1");
+            var sb1 = Tag(p, "sb1_tag", "-SB1");
+            var sb2 = Tag(p, "sb2_tag", "-SB2");
+
+            return session.WithProject(linkPath, project =>
+            {
+                var page = EnsureEmptyCircuitPage(project, pageName,
+                    "星三角电路", warnings);
+                var placed = new JArray();
+                _placedInterruptionPoints.Clear();
+
+                // ---- 主回路 ----
+                PlaceInterruptionPoint(project, page, "L1",
+                    ox + 80, oy + 268, placed, warnings);
+                PlaceInterruptionPoint(project, page, "L2",
+                    ox + 88, oy + 268, placed, warnings);
+                PlaceInterruptionPoint(project, page, "L3",
+                    ox + 96, oy + 268, placed, warnings);
+                // QF 出线网 3 引脚（QF+KM1+KM2），目标数 2。
+                PlaceFn(project, page, "breaker_3p", ox + 80, oy + 244, qf,
+                    placed, warnings, new[] { "1", "2", "3", "4", "5", "6" },
+                    allowedTargets: new[] { 0, 2, 0, 2, 0, 2 });
+                // KM1 主接触器三极，只第一极显示标识。
+                PlaceFn(project, page, "contactor_main_no", ox + 80, oy + 216, km1,
+                    placed, warnings, new[] { "1", "2" },
+                    allowedTargets: new[] { 2, 0 });
+                PlaceFn(project, page, "contactor_main_no", ox + 88, oy + 216, km1,
+                    placed, warnings, new[] { "3", "4" }, hideTagDisplay: true,
+                    allowedTargets: new[] { 2, 0 });
+                PlaceFn(project, page, "contactor_main_no", ox + 96, oy + 216, km1,
+                    placed, warnings, new[] { "5", "6" }, hideTagDisplay: true,
+                    allowedTargets: new[] { 2, 0 });
+                // KM2 角接触器三极：x=128 上 L1 下 W2、x=136 上 L2
+                // 下 U2、x=144 上 L3 下 V2（绕组 Δ 对应）。
+                PlaceFn(project, page, "contactor_main_no", ox + 128, oy + 216, km2,
+                    placed, warnings, new[] { "1", "2" },
+                    allowedTargets: new[] { 2, 2 });
+                PlaceFn(project, page, "contactor_main_no", ox + 136, oy + 216, km2,
+                    placed, warnings, new[] { "3", "4" }, hideTagDisplay: true,
+                    allowedTargets: new[] { 2, 2 });
+                PlaceFn(project, page, "contactor_main_no", ox + 144, oy + 216, km2,
+                    placed, warnings, new[] { "5", "6" }, hideTagDisplay: true,
+                    allowedTargets: new[] { 2, 2 });
+                // 上母线 L1/L2/L3 轨 y=232/227/222（轨距 5）。
+                PlaceConnSymbol(project, page, "TOUR", ox + 80, oy + 232, placed, warnings);
+                PlaceConnSymbol(project, page, "CO", ox + 128, oy + 232, placed, warnings, 3);
+                PlaceConnSymbol(project, page, "TOUR", ox + 88, oy + 227, placed, warnings);
+                PlaceConnSymbol(project, page, "CO", ox + 136, oy + 227, placed, warnings, 3);
+                PlaceConnSymbol(project, page, "TOUR", ox + 96, oy + 222, placed, warnings);
+                PlaceConnSymbol(project, page, "CO", ox + 144, oy + 222, placed, warnings, 3);
+                PlaceFn(project, page, "thermal_3p", ox + 80, oy + 188, fr,
+                    placed, warnings, new[] { "1", "2", "3", "4", "5", "6" });
+                // 六端子电机 M2YD：上排 U1/V1/W1 引脚 y=160，
+                // 下排 U2/V2/W2 引脚 y=144，PE 引脚 (104,160)。
+                // 下排引脚网 3 引脚（电机+KM2+KM3），目标数 2。
+                PlaceFn(project, page, "motor_star_delta", ox + 80, oy + 152, motor,
+                    placed, warnings,
+                    new[] { "U1", "V1", "W1", "U2", "V2", "W2", "PE" },
+                    allowedTargets: new[] { 0, 0, 0, 2, 2, 2, 0 });
+                // PE 接地：电机 PE 引脚 (104,160) 方向 Up。ERDE
+                // 变体0 引脚 (0,+2) 也 Up，同向不生成连接（上移
+                // 164 仍未连，2026-12-23 复验实测）；用变体2
+                // 引脚 (0,-2) Down 放 (104,168)，引脚 (104,166)
+                // 与电机 PE 相向，沙盒实测两端 connectionCount=1。
+                // 标识隐藏+主功能。
+                PlaceFn(project, page, "earth", ox + 104, oy + 168, "-PE",
+                    placed, warnings, new[] { "PE" }, hideTagDisplay: true,
+                    mainFunction: true, variantIndex: 2);
+                // Δ 母线：W2 轨 y=136、U2 轨 y=131、V2 轨 y=126，
+                // TOUR 在电机下排竖线上，CO 拐入 KM2 极底竖线。
+                PlaceConnSymbol(project, page, "TOUR", ox + 96, oy + 136, placed, warnings);
+                PlaceConnSymbol(project, page, "CO", ox + 128, oy + 136, placed, warnings, 2);
+                PlaceConnSymbol(project, page, "TOUR", ox + 80, oy + 131, placed, warnings);
+                PlaceConnSymbol(project, page, "CO", ox + 136, oy + 131, placed, warnings, 2);
+                PlaceConnSymbol(project, page, "TOUR", ox + 88, oy + 126, placed, warnings);
+                PlaceConnSymbol(project, page, "CO", ox + 144, oy + 126, placed, warnings, 2);
+                // KM3 星接触器三极（电机下方），上端 U2/V2/W2。
+                PlaceFn(project, page, "contactor_main_no", ox + 80, oy + 104, km3,
+                    placed, warnings, new[] { "1", "2" },
+                    allowedTargets: new[] { 2, 2 });
+                PlaceFn(project, page, "contactor_main_no", ox + 88, oy + 104, km3,
+                    placed, warnings, new[] { "3", "4" }, hideTagDisplay: true,
+                    allowedTargets: new[] { 2, 2 });
+                PlaceFn(project, page, "contactor_main_no", ox + 96, oy + 104, km3,
+                    placed, warnings, new[] { "5", "6" }, hideTagDisplay: true,
+                    allowedTargets: new[] { 2, 2 });
+                // 星点母线：三极下端（y=100）单轨 y=92 短接：
+                // 左 CO 变体1(Right+Up)、中 TLRO(TNodeUp，
+                // Left/Right/Up)、右 CO 变体2(Left+Up)。
+                // 旧三轨汇公共竖线画法真机 KM3 三下端恒未连：
+                // TOUR 下端悬空桩使整网不生成连接（沙盒实测
+                // TOUR Down 必须落到功能引脚，BP 箭头作终端
+                // 也不行）；TLRO 无下桩，沙盒实测三极下端
+                // connectionCount=1/2/1（2026-12-23）。
+                PlaceConnSymbol(project, page, "CO", ox + 80, oy + 92, placed, warnings, 1);
+                PlaceConnSymbol(project, page, "TLRO", ox + 88, oy + 92, placed, warnings);
+                PlaceConnSymbol(project, page, "CO", ox + 96, oy + 92, placed, warnings, 2);
+
+                // ---- 控制回路 ----
+                // KM1 支 x=200、自锁 x=228、KT 支 x=256、
+                // KM3 星支 x=292、KM2 角支 x=356。
+                PlaceInterruptionPoint(project, page, "L",
+                    ox + 200, oy + 268, placed, warnings);
+                // 进线网 5 引脚（SB1 出+SB2+自锁+OSV+SOV），目标数 4。
+                PlaceFn(project, page, "pushbutton_nc", ox + 200, oy + 244, sb1,
+                    placed, warnings, new[] { "11", "12" },
+                    allowedTargets: new[] { 0, 4 });
+                // 进线母线错轨分两支（TOUR 引脚 Down/Up/Right
+                // 无 Left，中间分支 TOUR 接不到左侧横轨，旧画法
+                // 星/角支路成悬空孤岛，2026-12-23 真机实测）：
+                // 远支 KM2 高轨 y=234、近支 KM3 低轨 y=229，
+                // 横轨不穿竖线。
+                PlaceConnSymbol(project, page, "TOUR", ox + 200, oy + 234, placed, warnings);
+                PlaceConnSymbol(project, page, "CO", ox + 356, oy + 234, placed, warnings, 3);
+                PlaceConnSymbol(project, page, "TOUR", ox + 200, oy + 229, placed, warnings);
+                PlaceConnSymbol(project, page, "CO", ox + 292, oy + 229, placed, warnings, 3);
+                // KM1 支：SB2 启动 + KM1 自锁矩形并联（只并 SB2）。
+                // SB2 后网 4 引脚（SB2+自锁+KM1 线圈+KT 线圈），目标数 3。
+                PlaceFn(project, page, "pushbutton_no", ox + 200, oy + 204, sb2,
+                    placed, warnings, new[] { "13", "14" },
+                    allowedTargets: new[] { 4, 3 });
+                PlaceFn(project, page, "aux_no", ox + 228, oy + 204, km1,
+                    placed, warnings, new[] { "13", "14" },
+                    allowedTargets: new[] { 4, 3 });
+                PlaceConnSymbol(project, page, "TOUR", ox + 200, oy + 220, placed, warnings);
+                PlaceConnSymbol(project, page, "TOUR", ox + 200, oy + 188, placed, warnings);
+                PlaceConnSymbol(project, page, "CO", ox + 228, oy + 220, placed, warnings, 3);
+                PlaceConnSymbol(project, page, "CO", ox + 228, oy + 188, placed, warnings, 2);
+                // KT 线圈与 KM1 线圈并联：上端经 y=180 轨接 SB2 后网。
+                PlaceConnSymbol(project, page, "TOUR", ox + 200, oy + 180, placed, warnings);
+                PlaceConnSymbol(project, page, "CO", ox + 256, oy + 180, placed, warnings, 3);
+                // 回线网 5 引脚（三线圈+KT+FR 辅助），目标数 4。
+                PlaceFn(project, page, "coil", ox + 200, oy + 148, km1,
+                    placed, warnings, new[] { "A1", "A2" },
+                    allowedTargets: new[] { 3, 4 });
+                PlaceFn(project, page, "timer_coil_on_delay", ox + 256, oy + 148, kt,
+                    placed, warnings, new[] { "A1", "A2" },
+                    allowedTargets: new[] { 3, 4 });
+                // KM3 星支：KT NC 延时断开 OSV（取消主功能）+
+                // KM2 NC 辅助互锁 → KM3 线圈。
+                PlaceFn(project, page, "timer_nc_delay_open", ox + 292, oy + 204, kt,
+                    placed, warnings, new[] { "21", "22" },
+                    mainFunction: false, allowedTargets: new[] { 4, 0 });
+                PlaceFn(project, page, "aux_nc", ox + 292, oy + 180, km2,
+                    placed, warnings, new[] { "21", "22" });
+                PlaceFn(project, page, "coil", ox + 292, oy + 148, km3,
+                    placed, warnings, new[] { "A1", "A2" },
+                    allowedTargets: new[] { 0, 4 });
+                // KM2 角支：KT NO 延时闭合 SOV（取消主功能）+
+                // KM3 NC 辅助互锁 → KM2 线圈。
+                PlaceFn(project, page, "timer_no_delay_close", ox + 356, oy + 204, kt,
+                    placed, warnings, new[] { "13", "14" },
+                    mainFunction: false, allowedTargets: new[] { 4, 0 });
+                PlaceFn(project, page, "aux_nc", ox + 356, oy + 180, km3,
+                    placed, warnings, new[] { "21", "22" });
+                PlaceFn(project, page, "coil", ox + 356, oy + 148, km2,
+                    placed, warnings, new[] { "A1", "A2" },
+                    allowedTargets: new[] { 0, 4 });
+                // 公共回线错轨汇流→FR 辅助 95/96→N（同进线：
+                // 中间 TOUR 无 Left 引脚接不到横轨）：KT 轨
+                // y=124、KM3 轨 y=119、KM2 轨 y=114，远支低轨，
+                // 横轨不穿竖线。
+                PlaceConnSymbol(project, page, "TOUR", ox + 200, oy + 124, placed, warnings);
+                PlaceConnSymbol(project, page, "CO", ox + 256, oy + 124, placed, warnings, 2);
+                PlaceConnSymbol(project, page, "TOUR", ox + 200, oy + 119, placed, warnings);
+                PlaceConnSymbol(project, page, "CO", ox + 292, oy + 119, placed, warnings, 2);
+                PlaceConnSymbol(project, page, "TOUR", ox + 200, oy + 114, placed, warnings);
+                PlaceConnSymbol(project, page, "CO", ox + 356, oy + 114, placed, warnings, 2);
+                PlaceFn(project, page, "aux_nc", ox + 200, oy + 100, fr,
+                    placed, warnings, new[] { "95", "96" },
+                    allowedTargets: new[] { 4, 0 });
+                PlaceInterruptionPoint(project, page, "N",
+                    ox + 200, oy + 76, placed, warnings);
+
+                FinishCircuitTemplate(project, page, warnings);
+
+                var r = ResultUtil.NewResult(warnings);
+                r["projectPath"] = linkPath;
+                r["page"] = EplanHelpers.PageInfoJson(page);
+                r["placed"] = placed;
+                r["placedCount"] = placed.Count;
+                r["powerInfeed"] = "红色箭头中断点 BP：主回路进电 L1/L2/L3，"
+                    + "控制进电 L、回线 N；KM1 主+KM2 角(L1→W2/L2→U2/"
+                    + "L3→V2)+KM3 星短接 U2/V2/W2，六端子电机 M2YD，"
+                    + "KT(KA2) 通电延时 OSV 断星/SOV 合角，星角 NC 辅助"
+                    + "互锁，线圈回路无保险";
+                ResultUtil.Warn(warnings,
+                    "星三角模板已真机复验全过（StarDelta_Fix2Verify_20261223）：drawing_validate "
+                    + "0 error、check_run 0 error、PDF 整页目检（Δ 母线"
+                    + "绕组对应、星点短接、KT 延时触点与星角互锁、"
+                    + "单标识、无触点映像）。");
+                return r;
+            }, "circuit_star_delta");
+        }
+
+        /// <summary>模板共用：页不存在自动建 Circuit 页；已有功能拒绝叠画。</summary>
+        private static Page EnsureEmptyCircuitPage(Project project,
+            string pageName, string title, JArray warnings)
+        {
+            Page page = null;
+            try { page = EplanHelpers.FindPage(project, pageName); }
+            catch (WorkerException) { page = null; }
+            if (page == null)
+            {
+                var props = new PagePropertyList();
+                string fa, loc, counter;
+                ParsePageName(pageName, out fa, out loc, out counter);
+                string err;
+                ReflectUtil.TrySetProp(props, "PAGE_COUNTER", counter, out err);
+                if (fa != null)
+                    ReflectUtil.TrySetProp(props,
+                        "DESIGNATION_FUNCTIONALASSIGNMENT", fa, out err);
+                if (loc != null)
+                    ReflectUtil.TrySetProp(props, "DESIGNATION_LOCATION", loc, out err);
+                ReflectUtil.TrySetProp(props, "PAGE_NOMINATIOMN", title, out err);
+                page = new Page(project,
+                    DocumentTypeManager.DocumentType.Circuit, props);
+                ResultUtil.Warn(warnings, "页 " + pageName + " 不存在，已新建。");
+                return page;
+            }
+            var existing = page.Functions;
+            if (existing != null && existing.Length > 0)
+                throw WorkerException.Validation(
+                    "页 " + pageName + " 已有 " + existing.Length
+                    + " 个功能，模板拒绝叠画；请换新页名。",
+                    new JObject { ["pageName"] = pageName });
+            return page;
+        }
+
+        /// <summary>模板共用收尾：关触点映像、生成连接、回读中断点线段。</summary>
+        private static void FinishCircuitTemplate(Project project, Page page,
+            JArray warnings)
+        {
+            foreach (var fn in page.Functions ?? new Function[0])
+                EplanHelpers.TrySetContactImage(fn, "none", warnings);
+            new Generate().Connections(project, true);
+            foreach (var kv in _placedInterruptionPoints)
+            {
+                var gcs = EplanHelpers.GraphicalConnectionsJson(kv.Key);
+                kv.Value["graphicalConnectionCount"] = gcs.Count;
+                kv.Value["graphicalConnections"] = gcs;
+                try { kv.Value["visibleNameAfterGenerate"] = kv.Key.VisibleName; }
+                catch { }
+            }
+            _placedInterruptionPoints.Clear();
+        }
+
         private static string Tag(Params p, string key, string fallback)
         {
             var v = p.GetString(key);
             return string.IsNullOrWhiteSpace(v) ? fallback : v.Trim();
         }
 
+        /// <summary>
+        /// 模板放功能。mainFunction 三态：null=保留符号/功能定义
+        /// 默认（多数器件），true=显式设主功能（ERDE 接地无主
+        /// 功能会报 error），false=显式取消主功能（复合按钮 NC
+        /// 互锁触点默认与 NO 触点同为主功能，同一设备两个主
+        /// 功能报 DeviceTags error，正反转真机实测）。
+        /// allowedTargets 与引脚顺序对应（0=不写），给分支网
+        /// 引脚写连接点逻辑允许目标数（见 TrySetPinTargetCounts）。
+        /// </summary>
         private static Function PlaceFn(Project project, Page page, string catalogKey,
             double x, double y, string tag, JArray placed, JArray warnings,
             string[] connectionDesignations = null, bool hideTagDisplay = false,
-            bool mainFunction = false)
+            bool? mainFunction = null, int[] allowedTargets = null,
+            int variantIndex = 0)
         {
             var symbol = SymbolCatalog.SymbolFor(catalogKey);
             var library = SymbolCatalog.LibraryFor(catalogKey);
             var variant = EplanHelpers.ResolveSymbolVariant(
-                project, library, symbol, 0, warnings);
+                project, library, symbol, variantIndex, warnings);
             var fn = new Function();
             fn.Create(page, variant);
             fn.Location = new PointD(x, y);
             try { fn.ManualPlacementType = page.PageType; } catch { }
             EplanHelpers.TrySetDeviceTag(fn, tag, warnings);
-            if (mainFunction)
+            if (mainFunction.HasValue)
             {
-                try { fn.IsMainFunction = true; }
+                try { fn.IsMainFunction = mainFunction.Value; }
                 catch (Exception ex)
                 {
                     ResultUtil.Warn(warnings,
-                        "设主功能标记失败（" + tag + "）：" + ex.Message);
+                        "设主功能标记=" + mainFunction.Value
+                        + " 失败（" + tag + "）：" + ex.Message);
                 }
             }
             // 连接点代号批量写（消 check_run 无代号 error）。
             var desigWritten = EplanHelpers.TrySetConnectionDesignations(
                 fn, connectionDesignations, warnings);
+            var targetsWritten = EplanHelpers.TrySetPinTargetCounts(
+                fn, allowedTargets, warnings);
             var tagHidden = 0;
             var crossRefSuppressed = false;
             if (hideTagDisplay)
@@ -820,7 +1499,12 @@ namespace EplanMcp.Worker
                 ["tagDisplayHidden"] = hideTagDisplay,
                 ["tagPlacementsHidden"] = tagHidden,
                 ["crossReferenceSuppressed"] = crossRefSuppressed,
-                ["isMainFunction"] = mainFunction,
+                // 请求值（null=保留默认）；实际回读见 function.isMainFunction。
+                ["isMainFunction"] = mainFunction.HasValue
+                    ? (JToken)mainFunction.Value : null,
+                ["allowedTargets"] = allowedTargets == null
+                    ? null : JArray.FromObject(allowedTargets),
+                ["allowedTargetsWritten"] = targetsWritten,
                 ["function"] = EplanHelpers.FunctionInfoJson(fn)
             });
             return fn;

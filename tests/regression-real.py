@@ -65,7 +65,7 @@ class McpClient:
     def initialize(self):
         resp = self.request("initialize", {
             "protocolVersion": "2025-03-26", "capabilities": {},
-            "clientInfo": {"name": "regression-real", "version": "0.2.0"}})
+            "clientInfo": {"name": "regression-real", "version": "0.3.0"}})
         self.proc.stdin.write(json.dumps(
             {"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
         self.proc.stdin.flush()
@@ -92,7 +92,7 @@ def main():
     })
     client.initialize()
     tools = client.request("tools/list")["result"]["tools"]
-    check("tools/list = 29", len(tools) == 29, f"count={len(tools)}")
+    check("tools/list = 30", len(tools) == 30, f"count={len(tools)}")
 
     caps = client.call_tool("eplan_capabilities")
     result = caps.get("result", {})

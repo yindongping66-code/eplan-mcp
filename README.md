@@ -1,4 +1,4 @@
-# EPLAN 自动画图 MCP（eplan-mcp）v0.2.0
+# EPLAN 自动画图 MCP（eplan-mcp）v0.3.0
 
 基于 EPLAN 官方 API（Electric P8 2022.0.3，API Extension 授权）控制 EPLAN 自动画图的
 **本地 stdio MCP Server**，供本机 agent（Claude Code / Codex 等支持 MCP 的 Host）直接使用：
@@ -33,7 +33,7 @@ irm https://raw.githubusercontent.com/yindongping66-code/eplan-mcp/main/install.
 
 手动构建/配置见下「本地使用」。
 
-> v0.2.0（29 工具）：离线 Worker 优先，不做 GUI/Add-in 实时控制。已在真实 EPLAN Electric P8
+> v0.3.0（31 工具）：v0.2.0 全部功能 + 正反转模板（第 30 工具）+ 星三角模板（第 31 工具），两模板均已真机复验 drawing_validate/check_run 0 error、PDF 整页目检通过：离线 Worker 优先，不做 GUI/Add-in 实时控制。已在真实 EPLAN Electric P8
 > 2022.0.3 上验证：建工程/建页/搜插宏/放符号/设设备标识/生成连接/检查/导出 PDF/BOM 均跑通；
 > 起保停模板（进电红色箭头、三极 KM、自锁、PE 接地）drawing_validate 0 error / 0 warning、
 > check_run 0 error。已知 gap 见下。
@@ -118,7 +118,7 @@ dotnet build src\EplanMcp.Worker -c Release
 `EPLAN_MCP_WORKER` 不设时 Server 在自身同目录找 `EplanMcp.Worker.exe`。
 配好后先让 agent 调 `eplan_capabilities` 确认 `mode=real`、版本与白名单，再开始画图。
 
-## 工具（29 个，命名 eplan_*）
+## 工具（31 个，命名 eplan_*）
 
 风险：R0 只读；R1 可逆写（写前自动备份工程目录）；R2 结构写（同样备份）。
 
@@ -150,8 +150,10 @@ dotnet build src\EplanMcp.Worker -c Release
 | eplan_connection_line_place | R1 | 画连接线折线（图形线） | ⚠️ 图形线不生成逻辑连接；真逻辑分支用下行连接符号 |
 | eplan_connection_symbol_place | R1 | 放 SPECIAL 连接符号（TLRU/TOUR 等 T 节点/转角）做真逻辑分支 | ✅ 真机验证自锁红线逻辑连接 |
 | eplan_symbol_catalog | R0 | 常用器件符号语义目录（正确符号/库/极数/避坑） | 🆕 画图选符号先查；S 是辅助触点、主触点用 SL、按钮 SSD/SOD、热继 FT3、断路器 FA3 |
-| eplan_drawing_validate | R0 | 图纸校验（进电/自锁范围/跨页同名/标识显示/错选符号/触点映像/未连接引脚/重叠越界） | ✅ 结构化问题清单 + partBinding 汇总，require_parts 可选报未绑定 |
+| eplan_drawing_validate | R0 | 图纸校验（进电/自锁范围/正反转换相与互锁/星三角三接触器与KT延时触点/重复主功能/跨页同名/标识显示/错选符号/触点映像/未连接引脚/重叠越界） | ✅ 结构化问题清单 + partBinding 汇总，require_parts 可选报未绑定 |
 | eplan_circuit_start_stop | R1 | 一键生成干净起保停页（红色箭头进电/出点+三极KM+矩形自锁+PE接地） | ✅ 页已有功能拒绝叠画，真机 0 error |
+| eplan_circuit_forward_reverse | R1 | 一键生成正反转页（KM2 极序反排换相+按钮/电气双重互锁+双自锁；复合按钮 NC 取消主功能、母线轨距 5mm、分支引脚允许目标数） | ✅ 真机复验 drawing_validate/check_run 0 error、PDF 目检通过 |
+| eplan_circuit_star_delta | R1 | 一键生成星三角页（KM1 主/KM2 角 L1→W2·L2→U2·L3→V2/KM3 星短接+六端子电机 M2YD+KT 通电延时 OSV 断星/SOV 合角+星角互锁） | ✅ 真机复验 drawing_validate/check_run 0 error、星点/PE 引脚回读连通、PDF 目检通过 |
 | eplan_function_find | R0 | 按标识/符号名定位既有功能（页/坐标/符号/主功能/部件引用） | 🆕 编辑既有工程前先定位 |
 
 实现不了或 API 未查证的路径一律返回结构化 `NOT_IMPLEMENTED` 错误或 warnings 说明，

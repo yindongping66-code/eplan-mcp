@@ -1230,7 +1230,7 @@ namespace EplanMcp.Worker
         /// PropertyList 索引/非索引双重载必须精确匹配索引重载。
         /// </summary>
         public static bool TrySetIndexedProp(
-            object props, string name, int index, string value, out string error)
+            object props, string name, int index, object value, out string error)
         {
             error = null;
             try
@@ -1309,6 +1309,54 @@ namespace EplanMcp.Worker
             catch (Exception ex)
             {
                 ResultUtil.Warn(warnings, "批量写连接点代号失败：" + ex.Message);
+            }
+            return written;
+        }
+
+        /// <summary>
+        /// 写连接点逻辑「允许的目标数」FUNC_LOGDEF_DESTINATIONCOUNT
+        /// (#20324，索引与引脚顺序对应，0/负数=不写保留功能定义
+        /// 默认)。check_run P005025「一个连接点的连接过多」的官方
+        /// 修复之一就是按实际分支需求调高该值：T 节点分支网在
+        /// 连接生成时按目标指定分解成引脚对连接，分支可能集中到
+        /// 网内任一引脚（如正反转进线母线 5 引脚网、QF 出线分
+        /// KM1/KM2 两支），功能定义默认目标数不足即报 error。
+        /// 调用方须按网的实际最大分支度给值，不得无条件放大掩盖
+        /// 误连（如相间短路时实际目标数仍会超限保留报错）。
+        /// 返回实际写入个数，失败逐项进 warnings。
+        /// </summary>
+        public static int TrySetPinTargetCounts(
+            Function fn, int[] counts, JArray warnings)
+        {
+            if (counts == null || counts.Length == 0) return 0;
+            var written = 0;
+            try
+            {
+                var props = ReflectUtil.GetProp(fn, "Properties");
+                if (props == null)
+                {
+                    ResultUtil.Warn(warnings,
+                        "写允许目标数失败：Function.Properties 为空。");
+                    return 0;
+                }
+                for (var i = 0; i < counts.Length; i++)
+                {
+                    if (counts[i] <= 0) continue;
+                    string error;
+                    if (TrySetIndexedProp(props,
+                            "FUNC_LOGDEF_DESTINATIONCOUNT",
+                            i + 1, counts[i], out error))
+                        written++;
+                    else
+                        ResultUtil.Warn(warnings,
+                            "写允许目标数[" + (i + 1) + "]=" + counts[i]
+                            + " 失败：" + error);
+                }
+            }
+            catch (Exception ex)
+            {
+                ResultUtil.Warn(warnings,
+                    "批量写允许目标数失败：" + ex.Message);
             }
             return written;
         }

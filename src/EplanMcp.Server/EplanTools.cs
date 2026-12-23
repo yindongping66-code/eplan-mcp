@@ -599,7 +599,7 @@ public sealed class EplanTools
         }, ct);
 
     [McpServerTool(Name = "eplan_drawing_validate", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = true),
-     Description("【R0 只读】图纸校验：查进电缺失（认BP箭头中断点命名L1/L2/L3/L/N）、自锁并联范围（只并SB2不跨SB1）、熔断器符号、同名标识同符号跨页重复、标识未显示/+-前缀、错选符号（S当主触点/SSN当按钮/FTR当热继/Q3当断路器）、触点映像页底堆叠、未连接引脚（逻辑连接为准）、页底异常堆叠、同坐标重叠/负坐标，返回结构化问题清单和 partBinding 部件绑定汇总。画完图先跑 connection_generate 再校验。page_name 可选只查一页；require_parts=true 时未绑定部件的主功能逐个报 UNBOUND_PART。")]
+     Description("【R0 只读】图纸校验：查进电缺失（认BP箭头中断点命名L1/L2/L3/L/N）、自锁并联范围（只并SB2不跨SB1）、星三角三接触器/电机端子/KT延时触点/星角互锁、熔断器符号、同名标识同符号跨页重复、标识未显示/+-前缀、错选符号（S当主触点/SSN当按钮/FTR当热继/Q3当断路器）、触点映像页底堆叠、未连接引脚（逻辑连接为准）、页底异常堆叠、同坐标重叠/负坐标，返回结构化问题清单和 partBinding 部件绑定汇总。画完图先跑 connection_generate 再校验。page_name 可选只查一页；require_parts=true 时未绑定部件的主功能逐个报 UNBOUND_PART。")]
     public Task<string> DrawingValidate(
         [Description("工程绝对路径")] string project_path,
         [Description("可选：只校验指定页")] string? page_name = null,
@@ -624,6 +624,42 @@ public sealed class EplanTools
         => RunAsync("eplan_circuit_start_stop", "circuit_start_stop", "R1", false, () =>
         {
             Policy.CheckWritable("eplan_circuit_start_stop", "R1");
+            var p = ProjectParams(project_path);
+            p["page_name"] = Validate.PageName(page_name, "page_name");
+            p["x"] = Validate.Coordinate(x, "x");
+            p["y"] = Validate.Coordinate(y, "y");
+            return p;
+        }, ct);
+
+    [McpServerTool(Name = "eplan_circuit_forward_reverse", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true),
+     Description("【R1 可逆写】一键生成正反转页（双重互锁）：红色箭头进电/出点BP(L1/L2/L3进、U/V/W出、控制L/N)、QF(FA3)→KM1正转/KM2反转主触点(各3×SL，KM2极序反排L3/L2/L1换相，上下母线汇流)→FR(FT3)→M(M3)+PE接地；控制SB1停止(SOD)分正/反两支，各SB NO(SSD)+自锁(S)矩形并联→对方按钮NC(SOD按钮互锁)→对方KM NC辅助(O电气互锁)→线圈(K)，汇流经FR辅助(O)→N，线圈回路无保险，触点映像关闭，生成连接。页不存在自动建，已有功能拒绝叠画。转发前自动备份。")]
+    public Task<string> CircuitForwardReverse(
+        [Description("工程绝对路径")] string project_path,
+        [Description("页名，默认 +EAA/2")] string page_name = "+EAA/2",
+        [Description("原点偏移 X，默认 0")] double x = 0,
+        [Description("原点偏移 Y，默认 0")] double y = 0,
+        CancellationToken ct = default)
+        => RunAsync("eplan_circuit_forward_reverse", "circuit_forward_reverse", "R1", false, () =>
+        {
+            Policy.CheckWritable("eplan_circuit_forward_reverse", "R1");
+            var p = ProjectParams(project_path);
+            p["page_name"] = Validate.PageName(page_name, "page_name");
+            p["x"] = Validate.Coordinate(x, "x");
+            p["y"] = Validate.Coordinate(y, "y");
+            return p;
+        }, ct);
+
+    [McpServerTool(Name = "eplan_circuit_star_delta", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true),
+     Description("【R1 可逆写】一键生成星三角(Y-Δ)降压启动页：红色箭头进电BP(L1/L2/L3进、控制L/N)、QF(FA3)→KM1主/KM2角(L1→W2/L2→U2/L3→V2)/KM3星短接U2/V2/W2(各3×SL)→FR(FT3)→六端子电机M2YD(U1/V1/W1/U2/V2/W2)+PE接地；控制SB1停止(SOD)→SB2启动(SSD)+KM1自锁(S)，KT时间继电器线圈(KA2)与KM1并联，星支OSV延时断开+KM2 NC互锁→KM3线圈，角支SOV延时闭合+KM3 NC互锁→KM2线圈，汇流经FR辅助(O)→N，线圈回路无保险，触点映像关闭，生成连接。页不存在自动建，已有功能拒绝叠画。转发前自动备份。")]
+    public Task<string> CircuitStarDelta(
+        [Description("工程绝对路径")] string project_path,
+        [Description("页名，默认 +EAA/2")] string page_name = "+EAA/2",
+        [Description("原点偏移 X，默认 0")] double x = 0,
+        [Description("原点偏移 Y，默认 0")] double y = 0,
+        CancellationToken ct = default)
+        => RunAsync("eplan_circuit_star_delta", "circuit_star_delta", "R1", false, () =>
+        {
+            Policy.CheckWritable("eplan_circuit_star_delta", "R1");
             var p = ProjectParams(project_path);
             p["page_name"] = Validate.PageName(page_name, "page_name");
             p["x"] = Validate.Coordinate(x, "x");
