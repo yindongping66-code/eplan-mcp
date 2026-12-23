@@ -1,0 +1,19 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  mock-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Build Server and MockWorker
+        run: |
+          dotnet build src/EplanMcp.Server -c Release
+          dotnet build mock/EplanMcp.MockWorker -c Release
+      - name: Mock smoke
+        run: python3 tests/smoke-server-mock.py
