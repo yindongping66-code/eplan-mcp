@@ -538,12 +538,14 @@ public sealed class EplanTools
         }, ct);
 
     [McpServerTool(Name = "eplan_report_update", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = true),
-     Description("【R1 可逆写】报表闭环：mode=generate（默认，按工程报表模板生成）/from_templates（按 document_types 从模板建报表页）/update_page（更新指定报表页）。回读报表页清单前后 diff。转发前自动备份。只读模式下拒绝。")]
+     Description("【R1 可逆写】报表闭环：mode=generate（默认，自动生成目录+部件汇总报表页：系统 form 入工程主数据池+CreateReport 直接建页，已有同类报表页时原地 Update 不重复建页）/from_templates（按 document_types 建报表页，同样直接建页）/update_page（更新指定报表页）。forms 可显式指定 form 文件名（与 document_types 对应），ensure_templates=false 改走工程既有报表模板生成。回读 reportPagesBefore/After 与计数。转发前自动备份。只读模式下拒绝。")]
     public Task<string> ReportUpdate(
         [Description("工程绝对路径")] string project_path,
         [Description("可选：generate / from_templates / update_page，默认 generate")] string? mode = null,
         [Description("可选：from_templates 时逗号分隔枚举名，如 TableOfContents,PartsSumList")] string? document_types = null,
         [Description("可选：update_page 时报表页名")] string? page_name = null,
+        [Description("可选：form 文件名逗号分隔，与 document_types 一一对应，如 F06_001.f06,F02_001.f02")] string? forms = null,
+        [Description("缺报表模板时自动补（form 入池+建模板），默认 true")] bool ensure_templates = true,
         CancellationToken ct = default)
         => RunAsync("eplan_report_update", "report_update", "R1", false, () =>
         {
@@ -552,6 +554,8 @@ public sealed class EplanTools
             if (Validate.OptionalText(mode, "mode", 32) is { } m) p["mode"] = m;
             if (Validate.OptionalText(document_types, "document_types", 512) is { } d) p["document_types"] = d;
             if (Validate.OptionalText(page_name, "page_name", 256) is { } pg) p["page_name"] = pg;
+            if (Validate.OptionalText(forms, "forms", 512) is { } f) p["forms"] = f;
+            p["ensure_templates"] = ensure_templates;
             return p;
         }, ct);
 
@@ -692,7 +696,7 @@ public sealed class EplanTools
         }, ct);
 
 
-    // ================= 受控编辑 / 线号 / 重启（v0.4 未发布） =================
+    // ================= 受控编辑 / 线号 / 重启（v0.4.0） =================
 
     [McpServerTool(Name = "eplan_page_remove", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = true),
      Description("【R2 受控删除】删除一页（解决试画页污染交叉引用）。默认 dry-run 只回清单不删；confirm=true 才真删，转发前自动备份工程，拒绝删最后一页。只读模式下拒绝。")]
@@ -781,7 +785,7 @@ public sealed class EplanTools
         }, ct);
 
     [McpServerTool(Name = "eplan_connection_designate", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = true),
-     Description("【R2 结构写】线号编号：放连接定义点+DesignateConnections，回读已编号/空号/重号计数。scheme 空=GUI 上次方案（离线未实测），overwrite=all/except_manuals/none。转发前自动备份。")]
+     Description("【R2 结构写】线号编号：放连接定义点+DesignateConnections，回读已编号/空号/重号计数。scheme 空=GUI 上次/默认方案（真机验证编号正常），overwrite=all/except_manuals/none。转发前自动备份。")]
     public Task<string> ConnectionDesignate(
         [Description("工程绝对路径")] string project_path,
         [Description("可选：线号方案名")] string? scheme = null,

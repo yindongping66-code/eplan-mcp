@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Collections;
+using System.Collections.Specialized;
 using Newtonsoft.Json.Linq;
 using Eplan.EplApi.Base;
 using Eplan.EplApi.DataModel;
@@ -289,6 +291,208 @@ namespace EplanMcp.Worker
 
         // ---------- report_update ----------
 
+        // 报表 form 扩展名映射（官方占位符文档查证：f01 部件清单/
+        // f02 部件汇总/f03 设备标识清单/f06 目录）。其他类型不猜，
+        // 须显式传 forms（与 document_types 一一对应）。
+        private static string DefaultFormFile(DocumentTypeManager.DocumentType type)
+        {
+            switch (type)
+            {
+                case DocumentTypeManager.DocumentType.PartsList: return "F01_001.f01";
+                case DocumentTypeManager.DocumentType.PartsSumList: return "F02_001.f02";
+                case DocumentTypeManager.DocumentType.DeviceList: return "F03_001.f03";
+                case DocumentTypeManager.DocumentType.TableOfContents: return "F06_001.f06";
+                default: return null;
+            }
+        }
+
+        private static List<DocumentTypeManager.DocumentType> ParseDocTypes(string raw)
+        {
+            var types = new List<DocumentTypeManager.DocumentType>();
+            foreach (var part in (raw ?? "").Split(','))
+            {
+                var name = part.Trim();
+                if (name.Length == 0) continue;
+                try
+                {
+                    types.Add((DocumentTypeManager.DocumentType)Enum.Parse(
+                        typeof(DocumentTypeManager.DocumentType), name, true));
+                }
+                catch
+                {
+                    throw WorkerException.Validation(
+                        "document_types 含未知枚举名：" + name,
+                        new JObject { ["field"] = "document_types" });
+                }
+            }
+            return types;
+        }
+
+        /// <summary>
+        /// 直接生成报表页：系统 form 经 Masterdata.AddToProjectEx 入工程
+        /// 主数据池，再用 transient ReportBlock(Type+FormName) 调
+        /// Reports.CreateReport(block, firstPageName) 建页。
+        /// 注意：ReportBlock.Create 只是 transient 对象、不是存入工程的
+        /// 报表模板（2026-12-23 真机实测：只建 ReportBlock 后
+        /// GenerateProject/CreateReportsFromTemplates 无页可生，且每次
+        /// 都重复报已补模板）。注意 CreateReport 不是覆盖：2026-12-23
+        /// 真机实测重复调用会在同位置续建 /2 页。故已有同类型同位置
+        /// 报表页时改走 Reports.Update 原地刷新（实测不增页），
+        /// 不再 CreateReport。
+        /// </summary>
+        private static string ReportFirstPageName(DocumentTypeManager.DocumentType type)
+        {
+            switch (type)
+            {
+                case DocumentTypeManager.DocumentType.TableOfContents: return "=REPORT+TOC/1";
+                case DocumentTypeManager.DocumentType.PartsSumList: return "=REPORT+PARTS/1";
+                case DocumentTypeManager.DocumentType.PartsList: return "=REPORT+PARTLIST/1";
+                case DocumentTypeManager.DocumentType.DeviceList: return "=REPORT+DEVICES/1";
+                default:
+                    var n = type.ToString().ToUpperInvariant();
+                    if (n.Length > 12) n = n.Substring(0, 12);
+                    return "=REPORT+" + n + "/1";
+            }
+        }
+
+        private static JArray CreateReportsDirect(Project project,
+            List<DocumentTypeManager.DocumentType> types, string[] forms, JArray warnings)
+        {
+            var created = new JArray();
+            var formsDir = "";
+            try { formsDir = new ProjectManager().Paths.Forms ?? ""; } catch { }
+            var reports = new Reports();
+            for (var i = 0; i < types.Count; i++)
+            {
+                var type = types[i];
+                var formFile = (forms != null && i < forms.Length
+                    && !string.IsNullOrWhiteSpace(forms[i]))
+                    ? Path.GetFileName(forms[i].Trim()) : DefaultFormFile(type);
+                if (string.IsNullOrWhiteSpace(formFile))
+                {
+                    ResultUtil.Warn(warnings, "报表类型 " + type
+                        + " 无默认 form 映射，未生成；请显式传 forms。");
+                    continue;
+                }
+                if (formsDir.Length > 0 && !File.Exists(Path.Combine(formsDir, formFile)))
+                {
+                    var ext = Path.GetExtension(formFile);
+                    string found = null;
+                    try
+                    {
+                        var candidates = Directory.GetFiles(formsDir, "*" + ext);
+                        Array.Sort(candidates);
+                        foreach (var c in candidates)
+                            if (c.IndexOf("_en_US", StringComparison.OrdinalIgnoreCase) < 0)
+                            { found = Path.GetFileName(c); break; }
+                        if (found == null && candidates.Length > 0)
+                            found = Path.GetFileName(candidates[0]);
+                    }
+                    catch { }
+                    if (found != null)
+                    {
+                        ResultUtil.Warn(warnings, "默认 form " + formFile + " 不存在，改用系统表格 "
+                            + found + "。");
+                        formFile = found;
+                    }
+                    else
+                        ResultUtil.Warn(warnings, "form 文件 " + formFile + " 不在系统表格目录 "
+                            + formsDir + "，仍尝试入池（AddToProjectEx 结果见警告）。");
+                }
+                // 已有同类型同位置报表页：原地 Update 刷新，不重复建页。
+                var firstPageExisting = ReportFirstPageName(type);
+                var prefix = firstPageExisting.Substring(0,
+                    firstPageExisting.LastIndexOf('/') + 1);
+                var existing = new List<Page>();
+                foreach (var pg in project.Pages ?? new Page[0])
+                {
+                    try
+                    {
+                        if (ReflectUtil.GetProp(pg, "ReportBlock") == null) continue;
+                        if (pg.PageType.ToString() != type.ToString()) continue;
+                        var idn = pg.IdentifyingName ?? "";
+                        if (idn.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                            existing.Add(pg);
+                    }
+                    catch { }
+                }
+                if (existing.Count > 0)
+                {
+                    var updatedNames = new JArray();
+                    var updOk = true;
+                    foreach (var pg in existing)
+                    {
+                        try
+                        {
+                            reports.Update(pg);
+                            updatedNames.Add(pg.IdentifyingName);
+                        }
+                        catch (Exception ex)
+                        {
+                            updOk = false;
+                            ResultUtil.Warn(warnings, "报表页 Update 异常 "
+                                + pg.IdentifyingName + "：" + ex.Message);
+                        }
+                    }
+                    ResultUtil.Warn(warnings, "已有 " + type + " 报表页 "
+                        + existing.Count + " 页，已原地更新不重复建页"
+                        + "（form 沿用既有报表页，如需换 form 请先删报表页再生成）。");
+                    created.Add(new JObject
+                    {
+                        ["documentType"] = type.ToString(),
+                        ["formFile"] = formFile,
+                        ["formName"] = Path.GetFileNameWithoutExtension(formFile),
+                        ["firstPageName"] = firstPageExisting,
+                        ["created"] = false,
+                        ["updated"] = updOk,
+                        ["existingPages"] = updatedNames
+                    });
+                    continue;
+                }
+                try
+                {
+                    var entries = new StringCollection { formFile };
+                    var errors = new Masterdata().AddToProjectEx(project, entries);
+                    if (errors != null)
+                        foreach (DictionaryEntry e in errors)
+                            ResultUtil.Warn(warnings, "form 入工程主数据池失败 "
+                                + e.Key + "：" + (e.Value == null ? "" : e.Value.ToString()));
+                }
+                catch (Exception ex)
+                {
+                    ResultUtil.Warn(warnings, "form 入池异常 " + formFile + "：" + ex.Message);
+                }
+                var firstPage = ReportFirstPageName(type);
+                var ok = false;
+                try
+                {
+                    var block = new ReportBlock();
+                    block.Create(project);
+                    block.Type = type;
+                    block.FormName = Path.GetFileNameWithoutExtension(formFile);
+                    ok = reports.CreateReport(block, firstPage);
+                    if (!ok)
+                        ResultUtil.Warn(warnings, "CreateReport 返回 false：" + type
+                            + " form=" + formFile + " firstPage=" + firstPage
+                            + "（可能该类型无数据，如部件未绑定时部件汇总为空）。");
+                }
+                catch (Exception ex)
+                {
+                    ResultUtil.Warn(warnings, "CreateReport 异常 " + type + "：" + ex.Message);
+                }
+                created.Add(new JObject
+                {
+                    ["documentType"] = type.ToString(),
+                    ["formFile"] = formFile,
+                    ["formName"] = Path.GetFileNameWithoutExtension(formFile),
+                    ["firstPageName"] = firstPage,
+                    ["created"] = ok,
+                    ["updated"] = false
+                });
+            }
+            return created;
+        }
+
         public static JObject ReportUpdate(EplanSession session, Policy policy, Params p)
         {
             var warnings = new JArray();
@@ -298,39 +502,34 @@ namespace EplanMcp.Worker
                 throw WorkerException.Validation(
                     "mode 必须是 generate / from_templates / update_page：" + mode,
                     new JObject { ["field"] = "mode" });
+            var types = ParseDocTypes(p.GetString("document_types", "documentTypes"));
+            if (mode == "from_templates" && types.Count == 0)
+                throw WorkerException.Validation(
+                    "mode=from_templates 须给 document_types（逗号分隔，如 TableOfContents,PartsSumList）。",
+                    new JObject { ["field"] = "document_types" });
+            if (mode == "generate" && types.Count == 0)
+                types = ParseDocTypes("TableOfContents,PartsSumList");
+            var ensureTemplates = p.GetBool(mode != "update_page",
+                "ensure_templates", "ensureTemplates");
+            var formsRaw = p.GetString("forms", "form_files", "formFiles");
+            var forms = string.IsNullOrWhiteSpace(formsRaw) ? null : formsRaw.Split(',');
             return session.WithProject(linkPath, project =>
             {
                 var before = ReportPagesJson(project);
+                var createdTemplates = new JArray();
                 var reports = new Reports();
-                if (mode == "generate")
+                if (ensureTemplates && mode != "update_page")
+                {
+                    // 直接建报表页（transient ReportBlock + CreateReport）；
+                    // ensure_templates=false 时才走工程既有模板生成。
+                    createdTemplates = CreateReportsDirect(project, types, forms, warnings);
+                }
+                else if (mode == "generate")
                 {
                     reports.GenerateProject(project);
                 }
                 else if (mode == "from_templates")
                 {
-                    // document_types: 逗号分隔枚举名，如 TableOfContents,PartsSumList
-                    var raw = p.GetString("document_types", "documentTypes") ?? "";
-                    var types = new List<DocumentTypeManager.DocumentType>();
-                    foreach (var part in raw.Split(','))
-                    {
-                        var name = part.Trim();
-                        if (name.Length == 0) continue;
-                        try
-                        {
-                            types.Add((DocumentTypeManager.DocumentType)Enum.Parse(
-                                typeof(DocumentTypeManager.DocumentType), name, true));
-                        }
-                        catch
-                        {
-                            throw WorkerException.Validation(
-                                "document_types 含未知枚举名：" + name,
-                                new JObject { ["field"] = "document_types" });
-                        }
-                    }
-                    if (types.Count == 0)
-                        throw WorkerException.Validation(
-                            "mode=from_templates 须给 document_types（逗号分隔，如 TableOfContents,PartsSumList）。",
-                            new JObject { ["field"] = "document_types" });
                     reports.CreateReportsFromTemplates(project, types);
                 }
                 else
@@ -343,13 +542,24 @@ namespace EplanMcp.Worker
                 var r = ResultUtil.NewResult(warnings);
                 r["projectPath"] = linkPath;
                 r["mode"] = mode;
+                r["documentTypes"] = new JArray(types.ConvertAll(t => t.ToString()).ToArray());
+                r["createdTemplates"] = createdTemplates;
                 r["reportPagesBefore"] = before;
                 r["reportPagesAfter"] = after;
+                r["reportPageCountBefore"] = before.Count;
+                r["reportPageCountAfter"] = after.Count;
+                // 旧字段兼容（计数，非工程总页数）
                 r["pagesBefore"] = before.Count;
                 r["pagesAfter"] = after.Count;
-                ResultUtil.Warn(warnings,
-                    "报表 mode=" + mode + "；表格(form)须已在工程主数据池，未配置模板时可能无新页。"
-                    + "from_templates/update_page 未经真机沙盒验证，请 PDF 目检报表页。");
+                if (after.Count == 0)
+                    ResultUtil.Warn(warnings,
+                        "未生成任何报表页：工程可能无对应报表模板/form，或该类型无数据"
+                        + "（如部件汇总在部件未绑定时为空）。已尝试生成数="
+                        + createdTemplates.Count + "，请核对 document_types/forms。");
+                else
+                    ResultUtil.Warn(warnings,
+                        "报表 mode=" + mode + " 已生成/更新，报表页 " + before.Count
+                        + " -> " + after.Count + "；请 PDF 目检报表页内容。");
                 return r;
             }, "report_update");
         }

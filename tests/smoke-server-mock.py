@@ -259,6 +259,11 @@ def main():
                 "document_types": "TableOfContents,PartsSumList"})
             check("report_update from_templates ok",
                   report["ok"] and report["result"]["mode"] == "from_templates")
+            check("report_update 报表页字段 reportPages/计数/旧字段兼容",
+                  report["result"]["reportPageCountAfter"] == 2
+                  and report["result"]["pagesAfter"] == 2
+                  and len(report["result"]["reportPagesAfter"]) == 2
+                  and len(report["result"]["createdTemplates"]) == 2)
             removed_fn = client.call_tool("eplan_function_remove", {
                 "project_path": project_path, "device_tag": "-K1", "confirm": True})
             check("function_remove confirm 真删",

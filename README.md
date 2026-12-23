@@ -1,4 +1,4 @@
-# EPLAN 自动画图 MCP（eplan-mcp）v0.3.0
+# EPLAN 自动画图 MCP（eplan-mcp）v0.4.0
 
 基于 EPLAN 官方 API（Electric P8 2022.0.3，API Extension 授权）控制 EPLAN 自动画图的
 **本地 stdio MCP Server**，供本机 agent（Claude Code / Codex 等支持 MCP 的 Host）直接使用：
@@ -33,10 +33,16 @@ irm https://raw.githubusercontent.com/yindongping66-code/eplan-mcp/main/install.
 
 手动构建/配置见下「本地使用」。
 
-> v0.3.0（31 工具）：v0.2.0 全部功能 + 正反转模板（第 30 工具）+ 星三角模板（第 31 工具），两模板均已真机复验 drawing_validate/check_run 0 error、PDF 整页目检通过：离线 Worker 优先，不做 GUI/Add-in 实时控制。已在真实 EPLAN Electric P8
-> 2022.0.3 上验证：建工程/建页/搜插宏/放符号/设设备标识/生成连接/检查/导出 PDF/BOM 均跑通；
-> 起保停模板（进电红色箭头、三极 KM、自锁、PE 接地）drawing_validate 0 error / 0 warning、
-> check_run 0 error。已知 gap 见下。
+> v0.4.0（37 工具）：v0.3.0 全部功能（起保停/正反转/星三角模板）+
+> 受控删页/删功能、功能移动、页改名、线号编号、报表闭环与 Worker 重启，
+> 2026-12-23 全部真机沙盒验证。报表 generate 默认自动生成目录
+> （F06）+ 部件汇总（F02）页：系统 form 入工程主数据池后 CreateReport
+> 直接建页，已有同类报表页时原地 Update、不重复建页；目录页真机目检有
+> 真实内容，部件未绑定时部件汇总为空。离线 Worker 优先，不做 GUI/Add-in
+> 实时控制。已在真实 EPLAN Electric P8 2022.0.3 上验证：建工程/建页/
+> 搜插宏/放符号/设设备标识/生成连接/编号/检查/报表/导出 PDF/BOM 均跑通；
+> 三个电路模板 drawing_validate/check_run 0 error、PDF 整页目检通过。
+> 已知 gap 见下。
 
 ## 架构
 
@@ -118,7 +124,7 @@ dotnet build src\EplanMcp.Worker -c Release
 `EPLAN_MCP_WORKER` 不设时 Server 在自身同目录找 `EplanMcp.Worker.exe`。
 配好后先让 agent 调 `eplan_capabilities` 确认 `mode=real`、版本与白名单，再开始画图。
 
-## 工具（37 个，命名 eplan_*；v0.3.0 发布版为 31 个，其后 6 个为未发布完善）
+## 工具（37 个，命名 eplan_*；v0.4.0 发布版）
 
 风险：R0 只读；R1 可逆写（写前自动备份工程目录）；R2 结构写（同样备份）。
 
@@ -143,7 +149,7 @@ dotnet build src\EplanMcp.Worker -c Release
 | eplan_connection_generate | R1 | 生成/重建连接 | ✅ |
 | eplan_renumber | R2 | 设备/页/端子编号 | ✅ terminals=Renumber.Terminals(Project 版)；scheme/start/increment 可传 |
 | eplan_check_run | R0 | 检查运行+消息回读 | ✅ VerifyProject+PrjMessagesCollection |
-| eplan_report_update | R1 | 报表：generate/from_templates/update_page，回读报表页 diff | ⚠️ from_templates/update_page 未真机验证 |
+| eplan_report_update | R1 | 报表闭环：generate/from_templates/update_page；generate 默认目录 F06+部件汇总 F02，系统 form 经 AddToProjectEx 入工程主数据池后 CreateReport 直接建页，已有同类页原地 Update 不重复建页，回读 reportPagesBefore/After 与计数 | ✅ 2026-12-23 真机验证（目录页有真实内容、重复生成不增页、删重复页后 2→2、validate/check 0 error）；部件未绑定时汇总为空 |
 | eplan_export_pdf | R1 | 导出工程 PDF，校验输出文件 | ✅ |
 | eplan_export_bom | R1 | 导出部件清单（.csv/.xml） | ✅ PartsService.Format 强类型 + bomIntegrity 完整性汇总 |
 | eplan_action_execute | R2 | 执行白名单 Action | ✅ 白名单+注入防护 |
@@ -155,12 +161,12 @@ dotnet build src\EplanMcp.Worker -c Release
 | eplan_circuit_forward_reverse | R1 | 一键生成正反转页（KM2 极序反排换相+按钮/电气双重互锁+双自锁；复合按钮 NC 取消主功能、母线轨距 5mm、分支引脚允许目标数） | ✅ 真机复验 drawing_validate/check_run 0 error、PDF 目检通过 |
 | eplan_circuit_star_delta | R1 | 一键生成星三角页（KM1 主/KM2 角 L1→W2·L2→U2·L3→V2/KM3 星短接+六端子电机 M2YD+KT 通电延时 OSV 断星/SOV 合角+星角互锁） | ✅ 真机复验 drawing_validate/check_run 0 error、星点/PE 引脚回读连通、PDF 目检通过 |
 | eplan_function_find | R0 | 按标识/符号名定位既有功能（页/坐标/符号/主功能/部件引用） | 🆕 编辑既有工程前先定位 |
-| eplan_page_remove | R2 | 受控删页（dry-run 默认、confirm=true 真删、备份、拒删最后一页） | ⚠️ 未发布，Remove 连带语义待真机沙盒验证 |
-| eplan_function_remove | R2 | 受控删功能（dry-run/confirm/备份，同名须消歧，删后重建连接） | ⚠️ 未发布，待真机沙盒验证 |
-| eplan_function_move | R1 | 同页移动功能（绝对/增量，移动后重建连接） | ⚠️ 未发布，待真机沙盒验证；跨页未开放 |
-| eplan_page_rename | R1 | 页重命名并同步放置名称 | ⚠️ 未发布，待真机沙盒验证 |
-| eplan_connection_designate | R2 | 线号编号（连接定义点+DesignateConnections，回读空号/重号） | ⚠️ 未发布，方案名/空 scheme 待真机实测 |
-| eplan_worker_restart | R2 | 重启 Worker（confirm=true，毒化/挂死恢复，不自动重试原写） | ✅ Mock 冒烟验证重启+握手 |
+| eplan_page_remove | R2 | 受控删页（dry-run 默认、confirm=true 真删、备份、拒删最后一页） | ✅ 2026-12-23 真机沙盒验证（dry-run/confirm/拒删最后一页） |
+| eplan_function_remove | R2 | 受控删功能（dry-run/confirm/备份，同名须消歧，删后重建连接） | ✅ 2026-12-23 真机验证 |
+| eplan_function_move | R1 | 同页移动功能（绝对/增量，移动后重建连接） | ✅ 2026-12-23 真机验证；跨页未开放 |
+| eplan_page_rename | R1 | 页重命名并同步放置名称（NameService(page).EvaluateAndSetAllNames） | ✅ 2026-12-23 真机验证；NameService(page) 修复后复验无 EvaluateAndSetAllNames 警告 |
+| eplan_connection_designate | R2 | 线号编号（连接定义点+DesignateConnections，回读空号/重号） | ✅ 2026-12-23 真机验证（空 scheme 编号 001-012，空号/重号 0） |
+| eplan_worker_restart | R2 | 重启 Worker（confirm=true，毒化/挂死恢复，不自动重试原写） | ✅ 2026-12-23 真机验证（confirm=false 拒绝、confirm=true 重启后 validate/check/PDF 正常） |
 
 实现不了或 API 未查证的路径一律返回结构化 `NOT_IMPLEMENTED` 错误或 warnings 说明，
 不假装成功。未查证签名清单见 [docs/API签名查证摘要.md](docs/API签名查证摘要.md)（16 项，含官方文档 URL）。
@@ -182,9 +188,12 @@ dotnet build src\EplanMcp.Worker -c Release
   会注明；宏搜索为文件系统扫描，不解析 `$(MD_MACROS)`。
 - **电路模板**：起保停/正反转/星三角三个一键模板均已真机验证；
   其他电路需用基础工具组合，并先查 `eplan_symbol_catalog`。
-- **受控删除/移动/改名/线号**：已实现（dry-run+confirm+备份），
-  但 Remove 连带语义、线号方案名、报表 form 均未经真机沙盒验证，
-  部署后须先在沙盒工程复验再用于交付工程。
+- **受控删除/移动/改名/线号/报表**：2026-12-23 已真机沙盒验证
+  （Tools37_Verify / ReportFix_Verify：dry-run/confirm/拒删最后一页/
+  移动/改名/空 scheme 线号 001-012/worker_restart；报表 generate
+  生成目录+部件汇总页、重复生成原地更新不增页，validate/check 0 error）。
+  已有报表页沿用既有 form，换 form 须先删报表页再生成；
+  部件未绑定时部件汇总为空。
 - 一键安装脚本已加 SHA256 校验与失败分类提示，但尚未在干净
   Windows 上完整实测；首次安装请按脚本输出核对 capabilities。
 

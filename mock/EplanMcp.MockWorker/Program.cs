@@ -185,7 +185,7 @@ internal sealed class MockWorker
         ["mode"] = "mock",
         ["mock"] = true,
         ["product"] = "eplan-mcp",
-        ["version"] = "0.3.0",
+        ["version"] = "0.4.0",
         ["eplanVersion"] = "2022.0.3 (mock)",
         ["tools"] = Strings(Methods),
         ["policy"] = new JsonObject
@@ -201,7 +201,7 @@ internal sealed class MockWorker
         ["mock"] = true,
         ["mode"] = "mock",
         ["product"] = "eplan-mcp",
-        ["version"] = "0.3.0",
+        ["version"] = "0.4.0",
         ["protocolVersion"] = 1,
         ["eplanVersion"] = "2022.0.3 (mock)",
         ["tools"] = Strings(Methods),
@@ -762,11 +762,35 @@ internal sealed class MockWorker
     private JsonObject ReportUpdate(JsonObject p)
     {
         var project = RequireProject(p);
+        var mode = GetString(p, "mode") ?? "generate";
+        var types = (GetString(p, "document_types") ?? "TableOfContents,PartsSumList")
+            .Split(',').Select(x => x.Trim()).Where(x => x.Length > 0).ToArray();
+        var created = new JsonArray();
+        foreach (var t in types)
+            created.Add(new JsonObject
+            {
+                ["documentType"] = t,
+                ["formFile"] = t == "TableOfContents" ? "F06_001.f06" : "F02_001.f02",
+                ["formName"] = t == "TableOfContents" ? "F06_001" : "F02_001"
+            });
+        var pages = new JsonArray
+        {
+            new JsonObject { ["name"] = "+EAA/3", ["documentType"] = "TableOfContents" },
+            new JsonObject { ["name"] = "+EAA/4", ["documentType"] = "PartsSumList" }
+        };
         return new JsonObject
         {
             ["mock"] = true,
             ["projectPath"] = project.ProjectPath,
-            ["mode"] = GetString(p, "mode") ?? "generate",
+            ["mode"] = mode,
+            ["documentTypes"] = Strings(types),
+            ["createdTemplates"] = created,
+            ["reportPagesBefore"] = new JsonArray(),
+            ["reportPagesAfter"] = pages,
+            ["reportPageCountBefore"] = 0,
+            ["reportPageCountAfter"] = 2,
+            ["pagesBefore"] = 0,
+            ["pagesAfter"] = 2,
             ["updatedReports"] = Strings(new[] { "目录（mock）", "部件汇总（mock）" })
         };
     }

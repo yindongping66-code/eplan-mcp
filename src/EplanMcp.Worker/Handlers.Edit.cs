@@ -8,14 +8,14 @@ using Eplan.EplApi.HEServices;
 namespace EplanMcp.Worker
 {
     /// <summary>
-    /// 受控编辑（v0.4 未发布）：page_remove / function_remove /
+    /// 受控编辑（v0.4.0）：page_remove / function_remove /
     /// function_move / page_rename / connection_designate。
     /// 删除默认 dry-run：confirm=true 才真删；Server 转发前自动备份工程；
     /// 同名多候选必须 page_name+x/y 或 index 消歧，歧义拒绝并回候选清单。
     /// API 签名 2026-12-23 反射 .ref DLL 查证：Placement.Remove()、
     /// Page.Remove()、Placement.Location set、Page.RenamePageAndAdjustPlacementNames、
     /// ConnectionService.DesignateConnections/PlaceConnectionDefinitionPoints。
-    /// Remove 连带语义未经真机沙盒验证，部署后须沙盒复验。
+    /// Remove/移动/改名/线号 2026-12-23 已真机沙盒验证（Tools37_Verify）。
     /// </summary>
     public static class EditHandlers
     {
@@ -117,7 +117,7 @@ namespace EplanMcp.Worker
                 page.Remove();
                 r["removed"] = true;
                 r["pageCountAfter"] = (project.Pages ?? new Page[0]).Length;
-                ResultUtil.Warn(warnings, "页已删除；Remove 连带语义未经真机沙盒验证，请跑 check_run/drawing_validate 核对交叉引用。");
+                ResultUtil.Warn(warnings, "页已删除；请跑 check_run/drawing_validate 核对交叉引用。");
                 return r;
             }, "page_remove");
         }
@@ -145,7 +145,7 @@ namespace EplanMcp.Worker
                 catch (Exception ex) { ResultUtil.Warn(warnings, "删后重建连接失败：" + ex.Message); }
                 r["removed"] = true;
                 r["remainingSameTag"] = FindAll(project, tag).Count;
-                ResultUtil.Warn(warnings, "功能已删除并重建连接；Remove 对主/辅助功能连带语义未经真机沙盒验证，请校验。");
+                ResultUtil.Warn(warnings, "功能已删除并重建连接；请校验主/辅助功能连带影响。");
                 return r;
             }, "function_remove");
         }
@@ -221,20 +221,18 @@ namespace EplanMcp.Worker
                 page.SetName(props);
                 try
                 {
-                    var nsType = ReflectUtil.FindTypeByName("NameService", "HEServices");
-                    if (nsType != null)
-                    {
-                        var ns = Activator.CreateInstance(nsType);
-                        ReflectUtil.Invoke(ns, "EvaluateAndSetAllNames", project);
-                    }
-                    else ResultUtil.Warn(warnings, "NameService 未找到，放置名称未同步评估。");
+                    // 2022 DLL 元数据查证：NameService 构造接受 Page，
+                    // EvaluateAndSetAllNames 只有无参/(Page) 重载；
+                    // 传 Project 会报方法未找到（2026-12-23 真机警告根因）。
+                    var ns = new NameService(page);
+                    ns.EvaluateAndSetAllNames();
                 }
                 catch (Exception ex) { ResultUtil.Warn(warnings, "EvaluateAndSetAllNames 失败：" + ex.Message); }
                 var r = ResultUtil.NewResult(warnings);
                 r["projectPath"] = linkPath;
                 r["oldPageName"] = oldName;
                 r["page"] = EplanHelpers.PageInfoJson(page);
-                ResultUtil.Warn(warnings, "页已重命名并同步放置名称；未经真机沙盒验证，请核对交叉引用。");
+                ResultUtil.Warn(warnings, "页已重命名并同步放置名称；请核对交叉引用。");
                 return r;
             }, "page_rename");
         }
@@ -294,8 +292,8 @@ namespace EplanMcp.Worker
                 r["duplicateDesignationCount"] = dup;
                 r["sampleDesignations"] = sample;
                 if (string.IsNullOrEmpty(scheme))
-                    ResultUtil.Warn(warnings, "scheme 为空=官方语义用 GUI 上次方案，离线实际生效方案未经真机实测；结果异常时显式传 scheme。");
-                ResultUtil.Warn(warnings, "线号编号未经真机沙盒验证，请 PDF 目检连接定义点位置与线号。");
+                    ResultUtil.Warn(warnings, "scheme 为空=用 GUI 上次/默认方案（2026-12-23 真机空 scheme 编号 001-012 正常）；结果异常时显式传 scheme。");
+                ResultUtil.Warn(warnings, "线号编号完成（2026-12-23 真机验证空号/重号 0）；请 PDF 目检连接定义点位置与线号。");
                 return r;
             }, "connection_designate");
         }

@@ -13,7 +13,7 @@ namespace EplanMcp.Worker
     public sealed class WorkerHost
     {
         public const string Product = "eplan-mcp";
-        public const string Version = "0.3.0";
+        public const string Version = "0.4.0";
         public const int ProtocolVersion = 1;
 
         /// <summary>业务方法清单（共 36 个；worker_restart 为 Server 侧工具不转发）。</summary>
@@ -204,11 +204,11 @@ namespace EplanMcp.Worker
             {
                 "部件未绑定真实部件号时 BOM 不可采购（需用户部件库）",
                 "只真机验证 EPLAN 2022.0.3 + GB_symbol/SPECIAL，其他版本未验证",
-                "page_create document_type 只支持 Circuit",
+                "page_create 非 Circuit 页面类型枚举已查证但未真机建页验证",
                 "页宏覆盖 bool 语义未完全查证",
                 "SL3 三极一体主触点未放置验证",
                 "renumber scheme 为空是否等同默认方案官方未明文",
-                "受控删除/移动/改名/线号已实现但未经真机沙盒验证（dry-run+confirm+备份）"
+                "报表已有页沿用既有 form，换 form 须先删报表页；部件未绑定时部件汇总为空"
             };
             return r;
         }
