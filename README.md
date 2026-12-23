@@ -118,7 +118,7 @@ dotnet build src\EplanMcp.Worker -c Release
 `EPLAN_MCP_WORKER` 不设时 Server 在自身同目录找 `EplanMcp.Worker.exe`。
 配好后先让 agent 调 `eplan_capabilities` 确认 `mode=real`、版本与白名单，再开始画图。
 
-## 工具（31 个，命名 eplan_*）
+## 工具（37 个，命名 eplan_*；v0.3.0 发布版为 31 个，其后 6 个为未发布完善）
 
 风险：R0 只读；R1 可逆写（写前自动备份工程目录）；R2 结构写（同样备份）。
 
@@ -143,7 +143,7 @@ dotnet build src\EplanMcp.Worker -c Release
 | eplan_connection_generate | R1 | 生成/重建连接 | ✅ |
 | eplan_renumber | R2 | 设备/页/端子编号 | ✅ terminals=Renumber.Terminals(Project 版)；scheme/start/increment 可传 |
 | eplan_check_run | R0 | 检查运行+消息回读 | ✅ VerifyProject+PrjMessagesCollection |
-| eplan_report_update | R1 | 更新/生成报表 | ✅ |
+| eplan_report_update | R1 | 报表：generate/from_templates/update_page，回读报表页 diff | ⚠️ from_templates/update_page 未真机验证 |
 | eplan_export_pdf | R1 | 导出工程 PDF，校验输出文件 | ✅ |
 | eplan_export_bom | R1 | 导出部件清单（.csv/.xml） | ✅ PartsService.Format 强类型 + bomIntegrity 完整性汇总 |
 | eplan_action_execute | R2 | 执行白名单 Action | ✅ 白名单+注入防护 |
@@ -155,6 +155,12 @@ dotnet build src\EplanMcp.Worker -c Release
 | eplan_circuit_forward_reverse | R1 | 一键生成正反转页（KM2 极序反排换相+按钮/电气双重互锁+双自锁；复合按钮 NC 取消主功能、母线轨距 5mm、分支引脚允许目标数） | ✅ 真机复验 drawing_validate/check_run 0 error、PDF 目检通过 |
 | eplan_circuit_star_delta | R1 | 一键生成星三角页（KM1 主/KM2 角 L1→W2·L2→U2·L3→V2/KM3 星短接+六端子电机 M2YD+KT 通电延时 OSV 断星/SOV 合角+星角互锁） | ✅ 真机复验 drawing_validate/check_run 0 error、星点/PE 引脚回读连通、PDF 目检通过 |
 | eplan_function_find | R0 | 按标识/符号名定位既有功能（页/坐标/符号/主功能/部件引用） | 🆕 编辑既有工程前先定位 |
+| eplan_page_remove | R2 | 受控删页（dry-run 默认、confirm=true 真删、备份、拒删最后一页） | ⚠️ 未发布，Remove 连带语义待真机沙盒验证 |
+| eplan_function_remove | R2 | 受控删功能（dry-run/confirm/备份，同名须消歧，删后重建连接） | ⚠️ 未发布，待真机沙盒验证 |
+| eplan_function_move | R1 | 同页移动功能（绝对/增量，移动后重建连接） | ⚠️ 未发布，待真机沙盒验证；跨页未开放 |
+| eplan_page_rename | R1 | 页重命名并同步放置名称 | ⚠️ 未发布，待真机沙盒验证 |
+| eplan_connection_designate | R2 | 线号编号（连接定义点+DesignateConnections，回读空号/重号） | ⚠️ 未发布，方案名/空 scheme 待真机实测 |
+| eplan_worker_restart | R2 | 重启 Worker（confirm=true，毒化/挂死恢复，不自动重试原写） | ✅ Mock 冒烟验证重启+握手 |
 
 实现不了或 API 未查证的路径一律返回结构化 `NOT_IMPLEMENTED` 错误或 warnings 说明，
 不假装成功。未查证签名清单见 [docs/API签名查证摘要.md](docs/API签名查证摘要.md)（16 项，含官方文档 URL）。
@@ -174,10 +180,11 @@ dotnet build src\EplanMcp.Worker -c Release
 - **宏语义**：窗口宏支持 coordinate_mode relative/absolute
   （默认 relative）；页宏覆盖 bool 语义未完全查证，warnings
   会注明；宏搜索为文件系统扫描，不解析 `$(MD_MACROS)`。
-- **电路模板**：目前只有起保停一个一键模板；其他电路需用基础工具
-  组合，并先查 `eplan_symbol_catalog` 选已实测符号。
-- **删除**：本版无删除工具，删除类操作硬拒绝；试错页请在沙盒工程
-  隔离，不要留在交付工程里。
+- **电路模板**：起保停/正反转/星三角三个一键模板均已真机验证；
+  其他电路需用基础工具组合，并先查 `eplan_symbol_catalog`。
+- **受控删除/移动/改名/线号**：已实现（dry-run+confirm+备份），
+  但 Remove 连带语义、线号方案名、报表 form 均未经真机沙盒验证，
+  部署后须先在沙盒工程复验再用于交付工程。
 - 一键安装脚本已加 SHA256 校验与失败分类提示，但尚未在干净
   Windows 上完整实测；首次安装请按脚本输出核对 capabilities。
 
@@ -190,12 +197,16 @@ dotnet build src\EplanMcp.Worker -c Release
 - **写前自动备份**：带 project_path 的写工具转发前把工程目录复制到 `<工程>.backup-<时间戳>`，
   备份失败中止操作（`BACKUP_FAILED`），不转发。project_create 与只读工具不备份。
   每工程只保留最近 20 份备份（`EPLAN_MCP_BACKUP_KEEP` 可调，0=不限），旧备份删除会在 warnings 列明。
-- **删除硬拒绝**：本版无删除工具；Action 白名单只放行 export/print/check/renumber/
+- **受控删除**：仅 page_remove/function_remove（dry-run 默认、confirm=true、写前备份）；
+  其余删除硬拒绝。Action 白名单只放行 export/print/check/renumber/
   generateconnections/updatereports/compressproject/backupproject 前缀，其余 `POLICY_DENIED`。
 - **不暴露任意脚本执行**：没有 script/eval 工具；Action 参数键值做注入校验。
 - **只读模式**：`EPLAN_MCP_READ_ONLY=1` 拒绝全部写工具。
 - **审计日志**：每次调用一行 JSON（时间/工具/风险/结果/耗时），不记参数内容。
-- **串行执行**：同一时间一个在途调用，有界队列；发送后超时写操作标 outcomeUnknown 并毒化后续写。
+- **串行执行与超时恢复**：同一时间一个在途调用，有界队列；发送后超时写标 outcomeUnknown
+  并毒化后续写，毒化记录时间与备份路径，超阈值（`EPLAN_MCP_POISON_RESTART_SEC`，默认=超时，
+  0=禁用）自动重启 Worker 且绝不自动重试原写；capabilities 暴露 poison 状态，
+  也可 `eplan_worker_restart`（confirm=true）手动重启。
 
 主要环境变量：`EPLAN_MCP_WORKER`（Worker 路径）、`EPLAN_MCP_ALLOW_MOCK`、`EPLAN_MCP_READ_ONLY`、
 `EPLAN_MCP_ALLOWED_ROOTS`、`EPLAN_MCP_MACRO_DIRS`、`EPLAN_MCP_TIMEOUT_SEC`（默认 600）、

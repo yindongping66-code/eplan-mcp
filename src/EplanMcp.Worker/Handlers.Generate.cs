@@ -293,19 +293,80 @@ namespace EplanMcp.Worker
         {
             var warnings = new JArray();
             var linkPath = ProjectHandlers.RequireProjectPath(policy, p);
+            var mode = (p.GetString("mode") ?? "generate").Trim().ToLowerInvariant();
+            if (mode != "generate" && mode != "from_templates" && mode != "update_page")
+                throw WorkerException.Validation(
+                    "mode 必须是 generate / from_templates / update_page：" + mode,
+                    new JObject { ["field"] = "mode" });
             return session.WithProject(linkPath, project =>
             {
-                var pagesBefore = (project.Pages ?? new Page[0]).Length;
-                new Reports().GenerateProject(project);
-                var pagesAfter = (project.Pages ?? new Page[0]).Length;
+                var before = ReportPagesJson(project);
+                var reports = new Reports();
+                if (mode == "generate")
+                {
+                    reports.GenerateProject(project);
+                }
+                else if (mode == "from_templates")
+                {
+                    // document_types: 逗号分隔枚举名，如 TableOfContents,PartsSumList
+                    var raw = p.GetString("document_types", "documentTypes") ?? "";
+                    var types = new List<DocumentTypeManager.DocumentType>();
+                    foreach (var part in raw.Split(','))
+                    {
+                        var name = part.Trim();
+                        if (name.Length == 0) continue;
+                        try
+                        {
+                            types.Add((DocumentTypeManager.DocumentType)Enum.Parse(
+                                typeof(DocumentTypeManager.DocumentType), name, true));
+                        }
+                        catch
+                        {
+                            throw WorkerException.Validation(
+                                "document_types 含未知枚举名：" + name,
+                                new JObject { ["field"] = "document_types" });
+                        }
+                    }
+                    if (types.Count == 0)
+                        throw WorkerException.Validation(
+                            "mode=from_templates 须给 document_types（逗号分隔，如 TableOfContents,PartsSumList）。",
+                            new JObject { ["field"] = "document_types" });
+                    reports.CreateReportsFromTemplates(project, types);
+                }
+                else
+                {
+                    var pageName = p.RequireString("page_name", "page_name", "pageName", "page");
+                    var page = EplanHelpers.FindPage(project, pageName);
+                    reports.Update(page);
+                }
+                var after = ReportPagesJson(project);
                 var r = ResultUtil.NewResult(warnings);
                 r["projectPath"] = linkPath;
-                r["pagesBefore"] = pagesBefore;
-                r["pagesAfter"] = pagesAfter;
+                r["mode"] = mode;
+                r["reportPagesBefore"] = before;
+                r["reportPagesAfter"] = after;
+                r["pagesBefore"] = before.Count;
+                r["pagesAfter"] = after.Count;
                 ResultUtil.Warn(warnings,
-                    "报表按工程现有报表模板生成；未配置报表模板时可能无新页产生。");
+                    "报表 mode=" + mode + "；表格(form)须已在工程主数据池，未配置模板时可能无新页。"
+                    + "from_templates/update_page 未经真机沙盒验证，请 PDF 目检报表页。");
                 return r;
             }, "report_update");
+        }
+
+        private static JArray ReportPagesJson(Project project)
+        {
+            var arr = new JArray();
+            foreach (var page in project.Pages ?? new Page[0])
+            {
+                try
+                {
+                    if (ReflectUtil.GetProp(page, "ReportBlock") == null) continue;
+                    arr.Add(EplanHelpers.PageInfoJson(page));
+                }
+                catch { }
+            }
+            return arr;
         }
 
         // ---------- check_run ----------

@@ -14,7 +14,7 @@ namespace EplanMcp.Server;
 /// ok=false + error{code,message,retryable,outcomeUnknown,details} 信封返回，
 /// 不抛给宿主。mock 结果全程标注 mock=true。
 /// 风险：R0 只读；R1 可逆写（转发前自动备份工程目录）；R2 结构写。
-/// 本版无删除工具，删除类操作一律硬拒绝。
+/// 删除仅 page_remove/function_remove 受控开放，其余硬拒绝。
 /// </summary>
 [McpServerToolType]
 public sealed class EplanTools
@@ -538,14 +538,21 @@ public sealed class EplanTools
         }, ct);
 
     [McpServerTool(Name = "eplan_report_update", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = true),
-     Description("【R1 可逆写】更新工程报表页（目录/部件汇总/端子图等已生成报表）。转发前自动备份工程。只读模式下拒绝。")]
+     Description("【R1 可逆写】报表闭环：mode=generate（默认，按工程报表模板生成）/from_templates（按 document_types 从模板建报表页）/update_page（更新指定报表页）。回读报表页清单前后 diff。转发前自动备份。只读模式下拒绝。")]
     public Task<string> ReportUpdate(
         [Description("工程绝对路径")] string project_path,
+        [Description("可选：generate / from_templates / update_page，默认 generate")] string? mode = null,
+        [Description("可选：from_templates 时逗号分隔枚举名，如 TableOfContents,PartsSumList")] string? document_types = null,
+        [Description("可选：update_page 时报表页名")] string? page_name = null,
         CancellationToken ct = default)
         => RunAsync("eplan_report_update", "report_update", "R1", false, () =>
         {
             Policy.CheckWritable("eplan_report_update", "R1");
-            return ProjectParams(project_path);
+            var p = ProjectParams(project_path);
+            if (Validate.OptionalText(mode, "mode", 32) is { } m) p["mode"] = m;
+            if (Validate.OptionalText(document_types, "document_types", 512) is { } d) p["document_types"] = d;
+            if (Validate.OptionalText(page_name, "page_name", 256) is { } pg) p["page_name"] = pg;
+            return p;
         }, ct);
 
     [McpServerTool(Name = "eplan_export_pdf", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = true),
@@ -683,6 +690,130 @@ public sealed class EplanTools
             p["limit"] = Validate.Limit(limit);
             return p;
         }, ct);
+
+
+    // ================= 受控编辑 / 线号 / 重启（v0.4 未发布） =================
+
+    [McpServerTool(Name = "eplan_page_remove", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = true),
+     Description("【R2 受控删除】删除一页（解决试画页污染交叉引用）。默认 dry-run 只回清单不删；confirm=true 才真删，转发前自动备份工程，拒绝删最后一页。只读模式下拒绝。")]
+    public Task<string> PageRemove(
+        [Description("工程绝对路径")] string project_path,
+        [Description("要删除的页名")] string page_name,
+        [Description("true 才真删，默认 false=dry-run")] bool confirm = false,
+        CancellationToken ct = default)
+        => RunAsync("eplan_page_remove", "page_remove", "R2", false, () =>
+        {
+            Policy.CheckWritable("eplan_page_remove", "R2");
+            var p = ProjectParams(project_path);
+            p["page_name"] = Validate.PageName(page_name, "page_name");
+            p["confirm"] = confirm;
+            return p;
+        }, ct);
+
+    [McpServerTool(Name = "eplan_function_remove", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = true),
+     Description("【R2 受控删除】删除一个功能。默认 dry-run；confirm=true 才真删并重建连接，转发前自动备份。同名多候选须 page_name+x/y 或 index 消歧，歧义拒绝并回候选。只读模式下拒绝。")]
+    public Task<string> FunctionRemove(
+        [Description("工程绝对路径")] string project_path,
+        [Description("设备标识，如 -KM1")] string device_tag,
+        [Description("可选：限定页")] string? page_name = null,
+        [Description("可选：消歧坐标 x（与 y 同给）")] double? x = null,
+        [Description("可选：消歧坐标 y")] double? y = null,
+        [Description("可选：候选下标消歧")] int? index = null,
+        [Description("true 才真删，默认 false=dry-run")] bool confirm = false,
+        CancellationToken ct = default)
+        => RunAsync("eplan_function_remove", "function_remove", "R2", false, () =>
+        {
+            Policy.CheckWritable("eplan_function_remove", "R2");
+            var p = ProjectParams(project_path);
+            p["device_tag"] = Validate.Text(device_tag, "device_tag", 128);
+            if (Validate.OptionalText(page_name, "page_name", 256) is { } pg) p["page_name"] = pg;
+            if (x is { } xv) p["x"] = Validate.Coordinate(xv, "x");
+            if (y is { } yv) p["y"] = Validate.Coordinate(yv, "y");
+            if (index is { } iv) p["index"] = iv;
+            p["confirm"] = confirm;
+            return p;
+        }, ct);
+
+    [McpServerTool(Name = "eplan_function_move", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true),
+     Description("【R1 可逆写】同页移动功能：new_x/new_y 绝对或 dx/dy 增量，移动后重建连接。x/y+page_name/index 消歧同 function_remove。转发前自动备份。")]
+    public Task<string> FunctionMove(
+        [Description("工程绝对路径")] string project_path,
+        [Description("设备标识")] string device_tag,
+        [Description("可选：新坐标 x")] double? new_x = null,
+        [Description("可选：新坐标 y")] double? new_y = null,
+        [Description("可选：增量 dx")] double? dx = null,
+        [Description("可选：增量 dy")] double? dy = null,
+        [Description("可选：限定页（消歧）")] string? page_name = null,
+        [Description("可选：消歧坐标 x")] double? x = null,
+        [Description("可选：消歧坐标 y")] double? y = null,
+        [Description("可选：候选下标")] int? index = null,
+        CancellationToken ct = default)
+        => RunAsync("eplan_function_move", "function_move", "R1", false, () =>
+        {
+            Policy.CheckWritable("eplan_function_move", "R1");
+            var p = ProjectParams(project_path);
+            p["device_tag"] = Validate.Text(device_tag, "device_tag", 128);
+            if (new_x is { } a) p["new_x"] = Validate.Coordinate(a, "new_x");
+            if (new_y is { } b) p["new_y"] = Validate.Coordinate(b, "new_y");
+            if (dx is { } c) p["dx"] = c;
+            if (dy is { } d) p["dy"] = d;
+            if (Validate.OptionalText(page_name, "page_name", 256) is { } pg) p["page_name"] = pg;
+            if (x is { } xv) p["x"] = Validate.Coordinate(xv, "x");
+            if (y is { } yv) p["y"] = Validate.Coordinate(yv, "y");
+            if (index is { } iv) p["index"] = iv;
+            return p;
+        }, ct);
+
+    [McpServerTool(Name = "eplan_page_rename", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true),
+     Description("【R1 可逆写】页重命名并同步放置名称（SetName+NameService）。目标名冲突拒绝。转发前自动备份。")]
+    public Task<string> PageRename(
+        [Description("工程绝对路径")] string project_path,
+        [Description("原页名")] string page_name,
+        [Description("新页名，如 +EAA/3")] string new_page_name,
+        CancellationToken ct = default)
+        => RunAsync("eplan_page_rename", "page_rename", "R1", false, () =>
+        {
+            Policy.CheckWritable("eplan_page_rename", "R1");
+            var p = ProjectParams(project_path);
+            p["page_name"] = Validate.PageName(page_name, "page_name");
+            p["new_page_name"] = Validate.PageName(new_page_name, "new_page_name");
+            return p;
+        }, ct);
+
+    [McpServerTool(Name = "eplan_connection_designate", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = true),
+     Description("【R2 结构写】线号编号：放连接定义点+DesignateConnections，回读已编号/空号/重号计数。scheme 空=GUI 上次方案（离线未实测），overwrite=all/except_manuals/none。转发前自动备份。")]
+    public Task<string> ConnectionDesignate(
+        [Description("工程绝对路径")] string project_path,
+        [Description("可选：线号方案名")] string? scheme = null,
+        [Description("可选：all / except_manuals / none，默认 except_manuals")] string? overwrite = null,
+        [Description("先放连接定义点，默认 true")] bool place_cdp = true,
+        [Description("标记为手动，默认 false")] bool mark_manual = false,
+        CancellationToken ct = default)
+        => RunAsync("eplan_connection_designate", "connection_designate", "R2", false, () =>
+        {
+            Policy.CheckWritable("eplan_connection_designate", "R2");
+            var p = ProjectParams(project_path);
+            if (Validate.OptionalText(scheme, "scheme", 128) is { } s) p["scheme"] = s;
+            if (Validate.OptionalText(overwrite, "overwrite", 32) is { } o) p["overwrite"] = o;
+            p["place_cdp"] = place_cdp;
+            p["mark_manual"] = mark_manual;
+            return p;
+        }, ct);
+
+    [McpServerTool(Name = "eplan_worker_restart", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false),
+     Description("【R2】重启 Worker 进程并重新握手（毒化/挂死恢复）。confirm=true 才执行；毒化写结果仍未知、绝不自动重试，请核对工程与备份。")]
+    public Task<string> WorkerRestart(
+        [Description("true 才重启")] bool confirm = false,
+        CancellationToken ct = default)
+    {
+        if (!confirm)
+        {
+            var ex = EplanErrorException.Validation("eplan_worker_restart 须 confirm=true。");
+            return Task.FromResult(_worker.ErrorEnvelope("R2", EplanContract.NewOperationId(), ex));
+        }
+        Policy.CheckWritable("eplan_worker_restart", "R2");
+        return _worker.RestartWorkerAsync(EplanContract.NewOperationId(), ct);
+    }
 
     // ================= Action（白名单） =================
 

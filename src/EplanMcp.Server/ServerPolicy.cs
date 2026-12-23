@@ -18,9 +18,9 @@ namespace EplanMcp.Server;
 /// - EPLAN_MCP_AUDIT_LOG：审计日志路径，默认 logs/audit.log。
 /// - EPLAN_MCP_MAX_INPUT_KB：JSON 字符串参数上限，默认 1024。
 ///
-/// 删除类操作一律硬拒绝：本版没有删除工具，Action 白名单也不含删除类，
-/// CheckDeleteDenied 对任何疑似删除的操作名直接 POLICY_DENIED，
-/// 不受任何环境变量放行。
+/// 删除仅 eplan_page_remove/eplan_function_remove 受控开放
+/// （dry-run 默认、confirm=true、写前备份）；其余删除类一律硬拒绝，
+/// Action 白名单不含删除类，不受任何环境变量放行。
 /// </summary>
 public sealed class ServerPolicy
 {
@@ -36,6 +36,8 @@ public sealed class ServerPolicy
     public int MaxInputKb { get; private init; }
     /// <summary>每工程保留的写前备份份数（EPLAN_MCP_BACKUP_KEEP，默认 20，0=不限）。</summary>
     public int BackupKeep { get; private init; }
+    /// <summary>毒化自动重启阈值秒（EPLAN_MCP_POISON_RESTART_SEC，默认=TimeoutSec，0=禁用）。</summary>
+    public int PoisonRestartSec { get; private init; }
 
     public long MaxInputBytes => (long)MaxInputKb * 1024;
     /// <summary>单条 Worker 请求行上限：文本输入上限 + 元数据余量。</summary>
@@ -61,7 +63,8 @@ public sealed class ServerPolicy
             MaxQueue = EnvInt("EPLAN_MCP_MAX_QUEUE", 8, 0, 1024),
             AuditLogPath = string.IsNullOrEmpty(audit) ? Path.Combine("logs", "audit.log") : audit,
             MaxInputKb = EnvInt("EPLAN_MCP_MAX_INPUT_KB", 1024, 1, 65_536),
-            BackupKeep = EnvInt("EPLAN_MCP_BACKUP_KEEP", 20, 0, 10_000)
+            BackupKeep = EnvInt("EPLAN_MCP_BACKUP_KEEP", 20, 0, 10_000),
+            PoisonRestartSec = EnvInt("EPLAN_MCP_POISON_RESTART_SEC", -1, -1, 86_400)
         };
     }
 
@@ -129,7 +132,7 @@ public sealed class ServerPolicy
         ["auditLogPath"] = AuditLogPath,
         ["backupKeep"] = BackupKeep,
         ["transport"] = "stdio",
-        ["deletePolicy"] = "hard-denied",
+        ["deletePolicy"] = "controlled: eplan_page_remove/eplan_function_remove only (dry-run default, confirm=true, backup first); other delete hard-denied",
         ["backupPolicy"] = "write tools with project_path copy the project directory to <project>.backup-<yyyyMMddHHmmss> before forwarding; backup failure aborts",
         ["allowedActionPrefixes"] = JsonRead.Strings(EplanContract.AllowedActionPrefixes)
     };
@@ -150,8 +153,15 @@ public sealed class ServerPolicy
     /// 删除硬拒绝：本版无删除工具；任何操作名/Action 名含删除语义一律拒绝，
     /// 不受只读开关、Action 白名单或任何环境变量放行。
     /// </summary>
+    /// <summary>受控删除精确白名单（工具名与方法名两种形态）。</summary>
+    private static readonly HashSet<string> ControlledRemoveOps = new(StringComparer.Ordinal)
+    {
+        "page_remove", "function_remove", "eplan_page_remove", "eplan_function_remove"
+    };
+
     public static void CheckDeleteDenied(string operation)
     {
+        if (ControlledRemoveOps.Contains(operation)) return;
         var normalized = NormalizeActionName(operation);
         foreach (var token in new[] { "delete", "remove", "erase", "destroy", "purge", "dropproject" })
         {

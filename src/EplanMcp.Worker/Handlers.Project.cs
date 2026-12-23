@@ -323,6 +323,13 @@ namespace EplanMcp.Worker
             }, "page_create");
         }
 
+        public static void SetPagePropPublic(PagePropertyList props, string name, string value, JArray warnings)
+            => SetPageProp(props, name, value, warnings);
+
+        public static void ParseStructuredPageNamePublic(string pageName,
+            out string functionalAssignment, out string location, out string counter)
+            => ParseStructuredPageName(pageName, out functionalAssignment, out location, out counter);
+
         private static void SetPageProp(PagePropertyList props, string name, string value,
             JArray warnings)
         {

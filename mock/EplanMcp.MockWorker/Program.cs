@@ -68,7 +68,9 @@ internal sealed class MockWorker
         "connection_generate", "connection_line_place", "connection_symbol_place", "renumber", "check_run", "report_update",
         "export_pdf", "export_bom", "action_execute",
         "symbol_catalog", "drawing_validate", "circuit_start_stop",
-        "circuit_forward_reverse", "circuit_star_delta", "function_find"
+        "circuit_forward_reverse", "circuit_star_delta", "function_find",
+        "page_remove", "function_remove", "function_move",
+        "page_rename", "connection_designate"
     };
 
     private static readonly (string Name, string Library, string Description)[] SymbolCatalog =
@@ -166,6 +168,11 @@ internal sealed class MockWorker
         "circuit_forward_reverse" => CircuitForwardReverse(p),
         "circuit_star_delta" => CircuitStarDelta(p),
         "function_find" => FunctionFind(p),
+        "page_remove" => PageRemove(p),
+        "function_remove" => FunctionRemove(p),
+        "function_move" => FunctionMove(p),
+        "page_rename" => PageRename(p),
+        "connection_designate" => ConnectionDesignate(p),
         _ => throw new MockError("NOT_IMPLEMENTED",
             $"MockWorker 未实现方法：{method}。可用方法：{string.Join("、", Methods)}")
     };
@@ -184,7 +191,7 @@ internal sealed class MockWorker
         ["policy"] = new JsonObject
         {
             ["mock"] = true,
-            ["deletePolicy"] = "hard-denied",
+            ["deletePolicy"] = "controlled: page_remove/function_remove only",
             ["serverPolicy"] = p["policy"]?.DeepClone()
         }
     };
@@ -207,7 +214,7 @@ internal sealed class MockWorker
         ["limitations"] = Strings(new[]
         {
             "MOCK：所有结果均为内存模拟，不接触真实 EPLAN 工程",
-            "删除类操作一律硬拒绝"
+            "删除仅 page_remove/function_remove 受控（dry-run+confirm）"
         }),
         ["warnings"] = Strings(new[] { "MOCK Worker：所有结果均为模拟，不接触真实 EPLAN 工程。" })
     };
@@ -648,6 +655,110 @@ internal sealed class MockWorker
         };
     }
 
+
+    private JsonObject PageRemove(JsonObject p)
+    {
+        var project = RequireProject(p);
+        var pageName = RequireString(p, "page_name", "pageName", "page");
+        var page = project.Pages.FirstOrDefault(x =>
+            string.Equals(x.Name, pageName, StringComparison.OrdinalIgnoreCase))
+            ?? throw new MockError("NOT_FOUND", "页不存在：" + pageName);
+        if (project.Pages.Count <= 1)
+            throw new MockError("VALIDATION_ERROR", "拒绝删除最后一页。");
+        var confirm = GetBool(p, "confirm") ?? false;
+        if (confirm) project.Pages.Remove(page);
+        return new JsonObject
+        {
+            ["mock"] = true, ["dryRun"] = !confirm, ["removed"] = confirm,
+            ["page"] = new JsonObject { ["name"] = page.Name },
+            ["placementCount"] = page.Functions.Count,
+            ["warnings"] = Strings(new[] { confirm ? "页已删除（mock）" : "dry-run：未删除（mock）" })
+        };
+    }
+
+    private (MockPage Page, MockFunction Fn) ResolveMockFunction(JsonObject p)
+    {
+        var project = RequireProject(p);
+        var tag = RequireString(p, "device_tag", "deviceTag", "tag");
+        var wanted = tag.TrimStart('-').ToUpperInvariant();
+        var cands = project.Pages.SelectMany(pg => pg.Functions.Select(fn => (pg, fn)))
+            .Where(x => x.fn.DeviceTag.TrimStart('-').ToUpperInvariant() == wanted).ToList();
+        var pageName = GetString(p, "page_name", "pageName", "page");
+        if (!string.IsNullOrWhiteSpace(pageName))
+            cands = cands.Where(x => string.Equals(x.pg.Name, pageName, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (cands.Count == 0) throw new MockError("NOT_FOUND", "找不到功能：" + tag);
+        var idx = GetInt(p, "index");
+        if (idx is { } i)
+        {
+            if (i < 0 || i >= cands.Count) throw new MockError("VALIDATION_ERROR", "index 超出候选范围");
+            return cands[i];
+        }
+        if (cands.Count > 1) throw new MockError("VALIDATION_ERROR", "同名多候选，须消歧（mock）");
+        return cands[0];
+    }
+
+    private JsonObject FunctionRemove(JsonObject p)
+    {
+        var (page, fn) = ResolveMockFunction(p);
+        var confirm = GetBool(p, "confirm") ?? false;
+        if (confirm) page.Functions.Remove(fn);
+        return new JsonObject
+        {
+            ["mock"] = true, ["dryRun"] = !confirm, ["removed"] = confirm,
+            ["function"] = new JsonObject { ["deviceTag"] = fn.DeviceTag, ["page"] = page.Name },
+            ["warnings"] = Strings(new[] { confirm ? "功能已删除（mock）" : "dry-run：未删除（mock）" })
+        };
+    }
+
+    private JsonObject FunctionMove(JsonObject p)
+    {
+        var (page, fn) = ResolveMockFunction(p);
+        var before = new JsonObject { ["x"] = fn.X, ["y"] = fn.Y };
+        if (GetDouble(p, "new_x", "newX") is { } nx) fn.X = nx;
+        if (GetDouble(p, "new_y", "newY") is { } ny) fn.Y = ny;
+        if (GetDouble(p, "dx") is { } dx) fn.X += dx;
+        if (GetDouble(p, "dy") is { } dy) fn.Y += dy;
+        return new JsonObject
+        {
+            ["mock"] = true, ["before"] = before,
+            ["after"] = new JsonObject { ["x"] = fn.X, ["y"] = fn.Y },
+            ["page"] = page.Name, ["warnings"] = Strings(new[] { "已移动（mock）" })
+        };
+    }
+
+    private JsonObject PageRename(JsonObject p)
+    {
+        var project = RequireProject(p);
+        var pageName = RequireString(p, "page_name", "pageName", "page");
+        var newName = RequireString(p, "new_page_name", "newPageName", "new_name");
+        var page = project.Pages.FirstOrDefault(x =>
+            string.Equals(x.Name, pageName, StringComparison.OrdinalIgnoreCase))
+            ?? throw new MockError("NOT_FOUND", "页不存在：" + pageName);
+        if (project.Pages.Any(x => x != page &&
+            string.Equals(x.Name, newName, StringComparison.OrdinalIgnoreCase)))
+            throw new MockError("VALIDATION_ERROR", "目标页名已存在：" + newName);
+        var old = page.Name; page.Name = newName;
+        return new JsonObject
+        {
+            ["mock"] = true, ["oldPageName"] = old,
+            ["page"] = new JsonObject { ["name"] = newName },
+            ["warnings"] = Strings(new[] { "已重命名（mock）" })
+        };
+    }
+
+    private JsonObject ConnectionDesignate(JsonObject p)
+    {
+        var project = RequireProject(p);
+        var fnCount = project.Pages.Sum(pg => pg.Functions.Count);
+        return new JsonObject
+        {
+            ["mock"] = true, ["scheme"] = GetString(p, "scheme") ?? "",
+            ["connectionCount"] = fnCount, ["emptyDesignationCount"] = 0,
+            ["duplicateDesignationCount"] = 0,
+            ["warnings"] = Strings(new[] { "线号编号（mock）" })
+        };
+    }
+
     private JsonObject ReportUpdate(JsonObject p)
     {
         var project = RequireProject(p);
@@ -655,6 +766,7 @@ internal sealed class MockWorker
         {
             ["mock"] = true,
             ["projectPath"] = project.ProjectPath,
+            ["mode"] = GetString(p, "mode") ?? "generate",
             ["updatedReports"] = Strings(new[] { "目录（mock）", "部件汇总（mock）" })
         };
     }
@@ -1022,6 +1134,16 @@ internal sealed class MockWorker
         }
         return null;
     }
+
+    private static bool? GetBool(JsonObject p, params string[] keys)
+    {
+        foreach (var key in keys)
+            if (p[key] is JsonValue v && v.TryGetValue<bool>(out var b)) return b;
+        return null;
+    }
+
+    private static int? GetInt(JsonObject p, params string[] keys) =>
+        GetLong(p, keys) is { } l ? (int)l : null;
 
     private static JsonObject? GetObjectParam(JsonObject p, params string[] keys)
     {

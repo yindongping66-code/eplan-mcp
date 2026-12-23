@@ -17,7 +17,7 @@ namespace EplanMcp.Server;
 /// 工具返回结构化 JSON 信封：
 /// {ok, operationId, mode, mock, risk, warnings, backupPath, result|error{...}}。
 /// 风险：R0 只读；R1 可逆写（转发前自动备份工程目录）；R2 结构写（重编号/Action）。
-/// 本版没有任何删除类工具，删除一律硬拒绝（见 ServerPolicy.CheckDeleteDenied）。
+/// 删除仅 page_remove/function_remove 受控开放，其余硬拒绝。
 /// </summary>
 public static class EplanContract
 {
@@ -26,7 +26,7 @@ public static class EplanContract
     public const string ServerName = "eplan-mcp";
     public const string Product = "eplan-mcp";
 
-    /// <summary>MCP 工具名清单（31 个）。Worker 方法名 = 去掉 eplan_ 前缀。</summary>
+    /// <summary>MCP 工具名清单（37 个，v0.4 未发布含受控编辑/线号/重启）。Worker 方法名 = 去掉 eplan_ 前缀。</summary>
     public static readonly string[] ToolNames =
     {
         "eplan_capabilities",
@@ -43,7 +43,9 @@ public static class EplanContract
         "eplan_action_execute",
         "eplan_symbol_catalog", "eplan_drawing_validate", "eplan_circuit_start_stop",
         "eplan_circuit_forward_reverse", "eplan_circuit_star_delta",
-        "eplan_function_find"
+        "eplan_function_find",
+        "eplan_page_remove", "eplan_function_remove", "eplan_function_move",
+        "eplan_page_rename", "eplan_connection_designate", "eplan_worker_restart"
     };
 
     /// <summary>Worker 业务方法名清单（工具名去 eplan_ 前缀）。</summary>

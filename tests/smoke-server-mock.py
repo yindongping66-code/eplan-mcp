@@ -134,7 +134,7 @@ def main():
             tool_names = [t["name"] for t in tools]
             print(f"tools/list count: {len(tools)}")
             print(f"tools: {', '.join(tool_names)}")
-            check("tools/list 数量 = 31", len(tools) == 31)
+            check("tools/list 数量 = 37", len(tools) == 37)
             check("tools/list 含 eplan_capabilities 与 eplan_action_execute",
                   "eplan_capabilities" in tool_names and "eplan_action_execute" in tool_names)
 
@@ -238,6 +238,47 @@ def main():
                 "project_path": project_path, "query": "KM1"})
             check("function_find 定位 KM1",
                   found["ok"] and found["result"]["totalMatched"] >= 3)
+
+            # 受控编辑：dry-run 不删、confirm 真删、移动/改名/线号/报表模式/重启
+            dry = client.call_tool("eplan_function_remove", {
+                "project_path": project_path, "device_tag": "-K1"})
+            check("function_remove dry-run 不删",
+                  dry["ok"] and dry["result"]["dryRun"] and not dry["result"]["removed"])
+            moved = client.call_tool("eplan_function_move", {
+                "project_path": project_path, "device_tag": "-K1", "dx": 8, "dy": 0})
+            check("function_move ok", moved["ok"] and moved["result"]["after"]["x"] == 108)
+            designated = client.call_tool("eplan_connection_designate", {
+                "project_path": project_path, "scheme": "mock-scheme"})
+            check("connection_designate ok", designated["ok"]
+                  and designated["result"]["duplicateDesignationCount"] == 0)
+            renamed = client.call_tool("eplan_page_rename", {
+                "project_path": project_path, "page_name": "2", "new_page_name": "22"})
+            check("page_rename ok", renamed["ok"])
+            report = client.call_tool("eplan_report_update", {
+                "project_path": project_path, "mode": "from_templates",
+                "document_types": "TableOfContents,PartsSumList"})
+            check("report_update from_templates ok",
+                  report["ok"] and report["result"]["mode"] == "from_templates")
+            removed_fn = client.call_tool("eplan_function_remove", {
+                "project_path": project_path, "device_tag": "-K1", "confirm": True})
+            check("function_remove confirm 真删",
+                  removed_fn["ok"] and removed_fn["result"]["removed"])
+            dry_page = client.call_tool("eplan_page_remove", {
+                "project_path": project_path, "page_name": "22"})
+            check("page_remove dry-run 不删",
+                  dry_page["ok"] and dry_page["result"]["dryRun"])
+            removed_page = client.call_tool("eplan_page_remove", {
+                "project_path": project_path, "page_name": "22", "confirm": True})
+            check("page_remove confirm 真删",
+                  removed_page["ok"] and removed_page["result"]["removed"])
+            restart_no = client.call_tool("eplan_worker_restart", {})
+            check("worker_restart 无 confirm 拒绝", not restart_no["ok"])
+            restarted = client.call_tool("eplan_worker_restart", {"confirm": True})
+            check("worker_restart confirm 重启并握手",
+                  restarted["ok"] and restarted["result"]["restarted"])
+            caps2 = client.call_tool("eplan_capabilities")
+            check("重启后 capabilities 含 poison 状态",
+                  caps2["ok"] and caps2["result"]["poison"]["poisoned"] is False)
 
             denied_action = client.call_tool("eplan_action_execute", {
                 "action_name": "deleteproject", "project_path": project_path})

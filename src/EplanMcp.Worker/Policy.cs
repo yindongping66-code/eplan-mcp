@@ -94,7 +94,7 @@ namespace EplanMcp.Worker
                 ["allowedRoots"] = roots,
                 ["macroDirs"] = macros,
                 ["readOnly"] = ReadOnly,
-                ["deletePolicy"] = "hard-denied",
+                ["deletePolicy"] = "controlled: page_remove/function_remove only (dry-run default, confirm=true, backup first); all other delete hard-denied",
                 ["allowedActionPrefixes"] = actions
             };
         }
@@ -115,8 +115,13 @@ namespace EplanMcp.Worker
                     new JObject { ["method"] = method, ["readOnly"] = true });
         }
 
+        /// <summary>受控删除精确方法白名单（dry-run+confirm+备份三件套，见 Handlers.Edit）。</summary>
+        private static readonly HashSet<string> ControlledRemoveMethods =
+            new HashSet<string>(StringComparer.Ordinal) { "page_remove", "function_remove" };
+
         public static void CheckDeleteDenied(string operation)
         {
+            if (operation != null && ControlledRemoveMethods.Contains(operation)) return;
             var normalized = NormalizeActionName(operation ?? "");
             foreach (var token in new[] { "delete", "remove", "erase", "destroy", "purge", "dropproject" })
             {

@@ -16,7 +16,7 @@ namespace EplanMcp.Worker
         public const string Version = "0.3.0";
         public const int ProtocolVersion = 1;
 
-        /// <summary>业务方法清单（= MCP 工具名去 eplan_ 前缀，共 31 个）。</summary>
+        /// <summary>业务方法清单（共 36 个；worker_restart 为 Server 侧工具不转发）。</summary>
         public static readonly string[] MethodNames =
         {
             "capabilities",
@@ -32,7 +32,9 @@ namespace EplanMcp.Worker
             "export_pdf", "export_bom",
             "action_execute",
             "symbol_catalog", "drawing_validate", "circuit_start_stop",
-            "circuit_forward_reverse", "circuit_star_delta", "function_find"
+            "circuit_forward_reverse", "circuit_star_delta", "function_find",
+            "page_remove", "function_remove", "function_move",
+            "page_rename", "connection_designate"
         };
 
         private readonly Policy _policy;
@@ -109,6 +111,11 @@ namespace EplanMcp.Worker
                 case "circuit_forward_reverse": return ValidateHandlers.CircuitForwardReverse(_session, _policy, p);
                 case "circuit_star_delta": return ValidateHandlers.CircuitStarDelta(_session, _policy, p);
                 case "function_find": return FunctionHandlers.FunctionFind(_session, _policy, p);
+                case "page_remove": return EditHandlers.PageRemove(_session, _policy, p);
+                case "function_remove": return EditHandlers.FunctionRemove(_session, _policy, p);
+                case "function_move": return EditHandlers.FunctionMove(_session, _policy, p);
+                case "page_rename": return EditHandlers.PageRename(_session, _policy, p);
+                case "connection_designate": return EditHandlers.ConnectionDesignate(_session, _policy, p);
                 default:
                     throw WorkerException.NotImplemented(
                         "未知方法：" + method + "。可用方法见 handshake.tools。",
@@ -201,7 +208,7 @@ namespace EplanMcp.Worker
                 "页宏覆盖 bool 语义未完全查证",
                 "SL3 三极一体主触点未放置验证",
                 "renumber scheme 为空是否等同默认方案官方未明文",
-                "无删除工具（硬拒绝），试错页需沙盒隔离"
+                "受控删除/移动/改名/线号已实现但未经真机沙盒验证（dry-run+confirm+备份）"
             };
             return r;
         }

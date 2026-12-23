@@ -64,6 +64,9 @@ public sealed class WorkerClient : IAsyncDisposable
     private long? _poisonedId;
     private string? _poisonedMethod;
     private string? _poisonedOperationId;
+    private DateTimeOffset? _poisonedAt;
+    private string? _poisonedBackupPath;
+    private string? _lastBackupPath;
 
     private sealed class Pending
     {
@@ -241,19 +244,48 @@ public sealed class WorkerClient : IAsyncDisposable
 
             warnings.AddRange(await EnsureWorkerAsync(deadline, ct));
 
-            // 毒化检查：上一次发送后超时/取消的写结果未知，迟到响应或重启前拒绝后续写。
+            // 毒化检查 + TTL 自动恢复：毒化年龄超阈值则杀 Worker 重启
+            // （绝不自动重试原写；信封 warnings 明示未知结果与备份路径）。
+            string? poisonRestartWarning = null;
             lock (_stateLock)
             {
-                if (_poisonedId is not null && !call.ReadOnly)
-                    throw EplanErrorException.WorkerUnavailable(
-                        $"上一次调用 {_poisonedMethod}（{_poisonedOperationId}）发送后超时/取消，结果未知；" +
-                        "在迟到响应到达或 Worker 重启前拒绝后续写操作，以免在未知状态上叠加修改。",
-                        retryable: true, outcomeUnknown: true,
-                        details: new JsonObject
-                        {
-                            ["poisonedMethod"] = _poisonedMethod,
-                            ["poisonedOperationId"] = _poisonedOperationId
-                        });
+                if (_poisonedId is not null)
+                {
+                    var threshold = Policy.PoisonRestartSec < 0
+                        ? Policy.TimeoutSec : Policy.PoisonRestartSec;
+                    var age = _poisonedAt is { } at
+                        ? (DateTimeOffset.UtcNow - at).TotalSeconds : 0;
+                    if (threshold > 0 && age >= threshold)
+                    {
+                        poisonRestartWarning =
+                            $"上一次调用 {_poisonedMethod}（{_poisonedOperationId}）超时后毒化已 {age:0} 秒" +
+                            $"（阈值 {threshold} 秒），已自动重启 Worker；原写结果仍未知，未自动重试，" +
+                            $"写前备份：{_poisonedBackupPath ?? "无"}。请核对工程状态后再继续。";
+                        _poisonedId = null; _poisonedMethod = null;
+                        _poisonedOperationId = null; _poisonedAt = null;
+                        _poisonedBackupPath = null;
+                    }
+                    else if (!call.ReadOnly)
+                        throw EplanErrorException.WorkerUnavailable(
+                            $"上一次调用 {_poisonedMethod}（{_poisonedOperationId}）发送后超时/取消，结果未知；" +
+                            "在迟到响应到达、毒化 TTL 自动重启或 eplan_worker_restart 前拒绝后续写操作。",
+                            retryable: true, outcomeUnknown: true,
+                            details: new JsonObject
+                            {
+                                ["poisonedMethod"] = _poisonedMethod,
+                                ["poisonedOperationId"] = _poisonedOperationId,
+                                ["poisonedAt"] = _poisonedAt?.ToString("o"),
+                                ["poisonedBackupPath"] = _poisonedBackupPath,
+                                ["poisonAgeSec"] = age,
+                                ["poisonRestartSec"] = threshold
+                            });
+                }
+            }
+            if (poisonRestartWarning is not null)
+            {
+                CleanupProcess();
+                warnings.Add(poisonRestartWarning);
+                warnings.AddRange(await EnsureWorkerAsync(deadline, ct));
             }
 
             // 写操作自动备份（串行门内、转发前）：失败即中止，不转发。
@@ -261,6 +293,7 @@ public sealed class WorkerClient : IAsyncDisposable
             {
                 var (path, backupWarnings) = BackupProjectDirectory(call.BackupProjectPath);
                 backupPath = path;
+                lock (_stateLock) _lastBackupPath = path;
                 warnings.AddRange(backupWarnings);
             }
 
@@ -587,6 +620,8 @@ public sealed class WorkerClient : IAsyncDisposable
             _poisonedId = id;
             _poisonedMethod = call.Method;
             _poisonedOperationId = call.OperationId;
+            _poisonedAt = DateTimeOffset.UtcNow;
+            _poisonedBackupPath = _lastBackupPath;
         }
     }
 
@@ -647,6 +682,8 @@ public sealed class WorkerClient : IAsyncDisposable
             _poisonedId = null;
             _poisonedMethod = null;
             _poisonedOperationId = null;
+            _poisonedAt = null;
+            _poisonedBackupPath = null;
         }
         CleanupProcess();
 
@@ -909,6 +946,8 @@ public sealed class WorkerClient : IAsyncDisposable
                 _poisonedId = null;
                 _poisonedMethod = null;
                 _poisonedOperationId = null;
+                _poisonedAt = null;
+                _poisonedBackupPath = null;
             }
         }
 
@@ -1020,6 +1059,63 @@ public sealed class WorkerClient : IAsyncDisposable
         return warn.Distinct().ToList();
     }
 
+    public JsonObject PoisonJson()
+    {
+        lock (_stateLock)
+        {
+            if (_poisonedId is null) return new JsonObject { ["poisoned"] = false };
+            return new JsonObject
+            {
+                ["poisoned"] = true,
+                ["method"] = _poisonedMethod,
+                ["operationId"] = _poisonedOperationId,
+                ["poisonedAt"] = _poisonedAt?.ToString("o"),
+                ["backupPath"] = _poisonedBackupPath,
+                ["ageSec"] = _poisonedAt is { } at
+                    ? (DateTimeOffset.UtcNow - at).TotalSeconds : 0
+            };
+        }
+    }
+
+    /// <summary>eplan_worker_restart：杀 Worker 并重新握手（confirm 由工具层校验）。</summary>
+    public async Task<string> RestartWorkerAsync(string operationId, CancellationToken ct = default)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(Policy.TimeoutSec);
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var poison = PoisonJson();
+            CleanupProcess();
+            lock (_stateLock)
+            {
+                _poisonedId = null; _poisonedMethod = null;
+                _poisonedOperationId = null; _poisonedAt = null;
+                _poisonedBackupPath = null;
+            }
+            var warnings = await EnsureWorkerAsync(deadline, ct);
+            warnings.Add("Worker 已重启；若此前有毒化写，其结果仍未知，未自动重试，请核对工程与备份。");
+            var result = new JsonObject
+            {
+                ["restarted"] = true,
+                ["previousPoison"] = poison,
+                ["workerGeneration"] = Snapshot().Generation
+            };
+            stopwatch.Stop();
+            RecordAudit("eplan_worker_restart", "R2", operationId, true,
+                stopwatch.ElapsedMilliseconds, null);
+            return SuccessEnvelope("R2", operationId, result, warnings, backupPath: null);
+        }
+        catch (EplanErrorException ex)
+        {
+            stopwatch.Stop();
+            RecordAudit("eplan_worker_restart", "R2", operationId, false,
+                stopwatch.ElapsedMilliseconds, ex.Code);
+            return ErrorEnvelope("R2", operationId, ex);
+        }
+        finally { _gate.Release(); }
+    }
+
     public JsonObject BuildCapabilitiesDocument(JsonNode? workerCapabilities, EplanErrorException? error)
     {
         string? workerPath;
@@ -1084,11 +1180,13 @@ public sealed class WorkerClient : IAsyncDisposable
                     ["EPLAN_MCP_ALLOW_MOCK"] = "1=允许 MockWorker",
                     ["EPLAN_MCP_TIMEOUT_SEC"] = "单次调用超时秒",
                     ["EPLAN_MCP_MAX_QUEUE"] = "串行队列等待上限",
-                    ["EPLAN_MCP_AUDIT_LOG"] = "审计日志路径"
+                    ["EPLAN_MCP_AUDIT_LOG"] = "审计日志路径",
+                    ["EPLAN_MCP_POISON_RESTART_SEC"] = "毒化自动重启阈值秒（默认=超时，0=禁用）"
                 }
             },
             ["support"] = BuildSupportMatrix(handshake, mock),
-            ["deletePolicy"] = "本版无删除工具，删除类操作一律硬拒绝",
+            ["deletePolicy"] = "受控删除：仅 eplan_page_remove/eplan_function_remove（dry-run 默认、confirm=true、写前备份）；其余删除硬拒绝",
+            ["poison"] = PoisonJson(),
             ["backupPolicy"] = "带 project_path 的写工具转发前自动备份工程目录，备份失败中止",
             ["mockPolicy"] = "不静默回退 Mock：需 EPLAN_MCP_ALLOW_MOCK=1 或显式指向 mock 命名的 Worker；mock 全程标注"
         };
